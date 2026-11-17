@@ -17,6 +17,10 @@ process EXTRACT_SEQUENCE_FEATURES {
     path "versions.yml", emit: versions
 
     script:
+    def py = file("${workflow.projectDir}/bin/extract_sequence_features.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/extract_sequence_features.py")
+    }
     """
     set -euo pipefail
 
@@ -27,7 +31,7 @@ process EXTRACT_SEQUENCE_FEATURES {
     [ -s "${eggnog}" ] && EGG="--eggnog ${eggnog}"
     [ -s "${transferred_sites}" ] && XFER="--transferred-sites ${transferred_sites}"
 
-    extract_sequence_features.py \\
+    python3 ${py} \\
         --proteins ${proteins} \\
         --rules ${rules} \\
         \$SP \$IPS \$TM \$EGG \$XFER \\

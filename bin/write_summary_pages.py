@@ -216,6 +216,9 @@ SHELL = """<!DOCTYPE html>
   }}
   .pos {{ color: var(--muted); }}
   .lab {{ display: inline-block; width: 16rem; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }}
+  .seq.ref .lab {{
+    font-weight: 700; color: #6d4e09; background: #f4e4bc; border-radius: 4px; padding: 0 0.3rem;
+  }}
   .codon {{ margin-right: 0.28em; }}
   .bA, .aaH {{ background: #d7ebdf; color: #1b4332; }}
   .bC, .aaPos {{ background: #d5e4f2; color: #1a3f66; }}
@@ -238,7 +241,9 @@ SHELL = """<!DOCTYPE html>
   .track-toggles {{
     position: sticky; top: 0.6rem; z-index: 3;
     display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 1rem 0 0;
+    background: var(--paper); padding-bottom: 0.35rem;
   }}
+  .track-toggles .note {{ flex-basis: 100%; margin: 0.15rem 0 0; }}
   .domain-toggle {{
     display: inline-flex; align-items: center; gap: 0.45rem;
     background: var(--card); border: 1px solid var(--line); border-radius: 999px;
@@ -514,6 +519,84 @@ def clean_seq(seq: str, nucleotide: bool) -> str:
     return seq
 
 
+def same_sequence(left: str, right: str) -> bool:
+    """True when two headers name one protein, including OrthoFinder's underscore form."""
+    left = (left or "").strip()
+    right = (right or "").strip()
+    if not left or not right:
+        return False
+    if left == right or left.replace("|", "_") == right.replace("|", "_"):
+        return True
+    tail = left.split("|")[-1]
+    other = right.split("|")[-1]
+    if tail and tail == other:
+        return True
+    return right.endswith("|" + tail) or right.endswith("_" + tail) or left.endswith("|" + other) or left.endswith("_" + other)
+
+
+def candidate_mark(name: str, info: dict | None, seq_ids: dict[str, str] | None) -> tuple[bool, str]:
+    """Whether this alignment row is a candidate gene, and the literature name when it is the reference."""
+    if not info:
+        return False, ""
+    names = [name]
+    translated = (seq_ids or {}).get(name)
+    if translated:
+        names.append(translated)
+    targets = [info.get("reference") or "", *(info.get("matched") or [])]
+    hit = False
+    is_reference = False
+    for seq_name in names:
+        for target in targets:
+            if not same_sequence(seq_name, target):
+                continue
+            hit = True
+            if same_sequence(seq_name, info.get("reference") or ""):
+                is_reference = True
+    gene = (info.get("gene") or "") if is_reference else ""
+    return hit, gene
+
+
+def candidate_index(families_path: str) -> dict[str, dict]:
+    """Orthogroup to the candidate protein chosen from the gene list."""
+    found: dict[str, dict] = {}
+    for row in read_tsv(families_path):
+        og = (row.get("Orthogroup") or "").strip()
+        if not og or og in found:
+            continue
+        matched = [item.strip() for item in (row.get("matched_members") or "").split(";") if item.strip()]
+        found[og] = {
+            "reference": (row.get("reference_id") or row.get("reference_member") or "").strip(),
+            "gene": (row.get("reference_gene") or "").strip(),
+            "matched": matched,
+        }
+    return found
+
+
+def order_candidates(
+    records: list[tuple[str, str]],
+    info: dict | None,
+    seq_ids: dict[str, str] | None,
+) -> list[tuple[str, str, bool, str]]:
+    marked = []
+    rest = []
+    for name, seq in records:
+        hit, gene = candidate_mark(name, info, seq_ids)
+        (marked if hit else rest).append((name, seq, hit, gene))
+    return marked + rest
+
+
+def sequence_row(name: str, body: str, candidate: bool, gene: str) -> str:
+    label = short_label(name)
+    if candidate and gene:
+        label = f"{label}  {gene}"
+    row_class = "seq ref" if candidate else "seq"
+    lab_class = "lab cand" if candidate else "lab"
+    return (
+        f'<div class="{row_class}" title="{esc(name)}">'
+        f'<span class="{lab_class}">{esc(label)}</span>{body}</div>'
+    )
+
+
 def short_label(seq_id: str) -> str:
     if "|" in seq_id:
         parts = seq_id.split("|")
@@ -542,22 +625,23 @@ def alignment_blocks(
     records: list[tuple[str, str]],
     width: int = 60,
     domains_for=None,
+    info: dict | None = None,
+    seq_ids: dict[str, str] | None = None,
 ) -> str:
     if not records:
         return ""
-    length = max(len(seq) for _name, seq in records)
-    padded = [(name, seq.ljust(length, "-")) for name, seq in records]
+    ordered = order_candidates(records, info, seq_ids)
+    length = max(len(seq) for _name, seq, _hit, _gene in ordered)
+    padded = [(name, seq.ljust(length, "-"), hit, gene) for name, seq, hit, gene in ordered]
     blocks = []
     for start in range(0, length, width):
         rows = [
             f'<div class="pos"><span class="lab"></span>{start + 1}</div>'
         ]
-        for name, seq in padded:
+        for name, seq, hit, gene in padded:
             chunk = seq[start : start + width]
             codons = [codon_html(chunk[i : i + 3]) for i in range(0, len(chunk), 3)]
-            rows.append(
-                f'<div class="seq" title="{esc(name)}"><span class="lab">{esc(short_label(name))}</span>{"".join(codons)}</div>'
-            )
+            rows.append(sequence_row(name, "".join(codons), hit, gene))
             if domains_for is not None:
                 rows.append(domain_rows_html(seq, start, width, 3, domains_for(name), length))
         blocks.append('<div class="block">' + "".join(rows) + "</div>")
@@ -587,6 +671,7 @@ def render_codons(
     codon_dir: Path | None,
     domain_index: dict[str, list[Domain]] | None = None,
     seq_ids: dict[str, str] | None = None,
+    candidates: dict[str, dict] | None = None,
 ) -> str:
     written = [row for row in report if (row.get("status") or "") == "ok"]
     missing = sum(int(num(row.get("n_missing_cds")) or 0) for row in report)
@@ -632,26 +717,32 @@ def render_codons(
             if domain_index:
                 lookup = lambda name, index=domain_index, ids=seq_ids or {}: domains_for(name, index, ids)
                 legend = domain_legend(records, lookup)
+            info = (candidates or {}).get(og)
             note = f"{len(records)} sequences, {comma(length)} nucleotides. Codons are grouped in threes. A, C, G, and T keep their own color, and a gap is a hyphen."
+            if info and (info.get("reference") or info.get("matched")):
+                note += " The candidate gene is highlighted and listed first."
             found = kinds_on(records, lookup)
             present |= found
             if found:
                 note += feature_sentence(found) + " The bars use the protein coordinates."
+            attr = feature_attr(found)
             blocks.append(
-                f'''<section class="panel" id="og-{esc(og)}">
+                f'''<section class="panel aln-block" id="og-{esc(og)}" data-features="{esc(attr)}">
                   <h2>{esc(og)}</h2>
                   <p class="note">{note}</p>
                   {legend}
-                  <div class="aln">{alignment_blocks(records, domains_for=lookup)}</div>
+                  <div class="aln">{alignment_blocks(records, domains_for=lookup, info=info, seq_ids=seq_ids)}</div>
                 </section>'''
             )
+            table_rows[-1] = table_rows[-1].replace("<tr>", f'<tr data-features="{esc(attr)}">', 1)
         elif og:
             blocks.append(
-                f'''<section class="panel" id="og-{esc(og)}">
+                f'''<section class="panel aln-missing" id="og-{esc(og)}" data-features="">
                   <h2>{esc(og)}</h2>
                   <p class="note">{esc(label)}. No codon alignment was written for this orthogroup.</p>
                 </section>'''
             )
+            table_rows[-1] = table_rows[-1].replace("<tr>", '<tr data-features="">', 1)
     table = f'''<section class="panel">
       <h2>Codon alignment report</h2>
       <p class="note">Each alignment is the CDS projected onto the OrthoFinder protein alignment. A gap in the protein becomes three gaps in the codon alignment.</p>
@@ -661,6 +752,7 @@ def render_codons(
         <span><i class="bG"></i>G</span>
         <span><i class="bT"></i>T</span>
         <span><i class="bg" style="background:#f4ecdc"></i>gap</span>
+        <span><i style="background:#f4e4bc"></i>Candidate gene</span>
       </div>
       <div class="scroller">
         <table>
@@ -721,20 +813,21 @@ def protein_blocks(
     records: list[tuple[str, str]],
     width: int = 60,
     domains_for=None,
+    info: dict | None = None,
+    seq_ids: dict[str, str] | None = None,
 ) -> str:
     if not records:
         return ""
-    length = max(len(seq) for _name, seq in records)
-    padded = [(name, seq.ljust(length, "-")) for name, seq in records]
+    ordered = order_candidates(records, info, seq_ids)
+    length = max(len(seq) for _name, seq, _hit, _gene in ordered)
+    padded = [(name, seq.ljust(length, "-"), hit, gene) for name, seq, hit, gene in ordered]
     blocks = []
     for start in range(0, length, width):
         rows = [f'<div class="pos"><span class="lab"></span>{start + 1}</div>']
-        for name, seq in padded:
+        for name, seq, hit, gene in padded:
             chunk = seq[start : start + width]
             groups = [residue_group(chunk[i : i + 10]) for i in range(0, len(chunk), 10)]
-            rows.append(
-                f'<div class="seq" title="{esc(name)}"><span class="lab">{esc(short_label(name))}</span>{"".join(groups)}</div>'
-            )
+            rows.append(sequence_row(name, "".join(groups), hit, gene))
             if domains_for is not None:
                 rows.append(domain_rows_html(seq, start, width, 10, domains_for(name), length))
         blocks.append('<div class="block">' + "".join(rows) + "</div>")
@@ -1188,42 +1281,82 @@ def domain_legend(records: list[tuple[str, str]], domains_for_name) -> str:
 
 _TRACK_SCRIPT = """<script>
 (function () {
-  document.querySelectorAll("[data-track]").forEach(function (box) {
-    var kind = box.getAttribute("data-track");
-    var key = "graft-track-" + kind;
-    var saved = null;
-    try { saved = localStorage.getItem(key); } catch (err) {}
-    var on = saved === null ? true : saved === "1";
-    box.checked = on;
-    document.body.classList.toggle("hide-" + kind, !on);
-    box.addEventListener("change", function () {
-      document.body.classList.toggle("hide-" + kind, !box.checked);
-      try { localStorage.setItem(key, box.checked ? "1" : "0"); } catch (err) {}
+  function selected(boxes) {
+    return boxes.filter(function (box) { return box.checked; }).map(function (box) {
+      return box.getAttribute("data-track");
     });
-  });
+  }
+  function apply() {
+    var boxes = Array.prototype.slice.call(document.querySelectorAll("[data-track]"));
+    var want = selected(boxes);
+    var filtering = want.length > 0;
+    boxes.forEach(function (box) {
+      var kind = box.getAttribute("data-track");
+      document.body.classList.toggle("hide-" + kind, filtering && want.indexOf(kind) === -1);
+      try { localStorage.setItem("graft-select-" + kind, box.checked ? "1" : "0"); } catch (err) {}
+    });
+    var shown = 0;
+    var total = 0;
+    Array.prototype.forEach.call(document.querySelectorAll("[data-features]"), function (section) {
+      var has = (section.getAttribute("data-features") || "").split(/\\s+/).filter(Boolean);
+      var keep = !filtering || want.every(function (kind) { return has.indexOf(kind) !== -1; });
+      section.hidden = !keep;
+      if (section.classList.contains("aln-block")) {
+        total += 1;
+        if (keep) shown += 1;
+      }
+    });
+    var note = document.getElementById("track-count");
+    if (note) {
+      note.textContent = filtering
+        ? shown + " of " + total + " alignments have the selected features."
+        : "Check a feature to keep only the alignments that have it.";
+    }
+  }
+  function start() {
+    Array.prototype.forEach.call(document.querySelectorAll("[data-track]"), function (box) {
+      var saved = null;
+      try { saved = localStorage.getItem("graft-select-" + box.getAttribute("data-track")); } catch (err) {}
+      box.checked = saved === "1";
+      box.addEventListener("change", apply);
+    });
+    apply();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
 })();
 </script>"""
 
 
 def domain_toggle(kinds: set[str]) -> str:
-    """One checkbox per predicted feature, so each kind of bar can be hidden."""
+    """Check a feature to keep alignments that have it and to draw that bar."""
     boxes = []
     for kind, label in TRACKS:
         if kind not in kinds:
             continue
         boxes.append(
-            f'<label class="domain-toggle"><input type="checkbox" data-track="{esc(kind)}" checked> {esc(label)}</label>'
+            f'<label class="domain-toggle"><input type="checkbox" data-track="{esc(kind)}"> {esc(label)}</label>'
         )
     if not boxes:
         return ""
-    return '<div class="track-toggles">' + "".join(boxes) + _TRACK_SCRIPT + "</div>"
+    return (
+        '<div class="track-toggles">'
+        + "".join(boxes)
+        + '<p class="note" id="track-count"></p>'
+        + _TRACK_SCRIPT
+        + "</div>"
+    )
+
+
+def feature_attr(kinds: set[str]) -> str:
+    return " ".join(kind for kind, _label in TRACKS if kind in kinds)
 
 
 def feature_sentence(kinds: set[str]) -> str:
     labels = [label for kind, label in TRACKS if kind in kinds]
     if not labels:
         return ""
-    return " Colored bars are " + ", ".join(labels) + ". Each checkbox shows or hides that kind of bar."
+    return " Colored bars are " + ", ".join(labels) + ". Check a feature above to keep only alignments that have it."
 
 
 def kinds_on(records: list[tuple[str, str]], lookup) -> set[str]:
@@ -1291,6 +1424,7 @@ def render_proteins(
     align_dir: Path | None,
     domain_index: dict[str, list[Domain]] | None = None,
     seq_ids: dict[str, str] | None = None,
+    candidates: dict[str, dict] | None = None,
 ) -> str:
     shown = 0
     n_seq = 0
@@ -1304,10 +1438,10 @@ def render_proteins(
             missing += 1
             note = "Unassigned genes have no OrthoFinder alignment." if og.startswith("UNASSIGNED_") else "No protein alignment was found."
             table_rows.append(
-                f"<tr><td><a href=\"#aa-{esc(og)}\">{esc(og)}</a></td><td>—</td><td>—</td><td>{esc(note)}</td></tr>"
+                f"<tr data-features=\"\"><td><a href=\"#aa-{esc(og)}\">{esc(og)}</a></td><td>—</td><td>—</td><td>{esc(note)}</td></tr>"
             )
             blocks.append(
-                f'''<section class="panel" id="aa-{esc(og)}">
+                f'''<section class="panel aln-missing" id="aa-{esc(og)}" data-features="">
                   <h2>{esc(og)}</h2>
                   <p class="note">{esc(note)}</p>
                 </section>'''
@@ -1333,20 +1467,25 @@ def render_proteins(
             + comma(length)
             + "</td><td>Shown</td></tr>"
         )
+        info = (candidates or {}).get(og)
         note = (
             f"{len(records)} sequences, {comma(length)} columns. Residues are grouped in tens. "
             "Hydrophobic residues are green, polar residues gold, positive blue, negative rust, and glycine gray."
         )
+        if info and (info.get("reference") or info.get("matched")):
+            note += " The candidate gene is highlighted and listed first."
         found = kinds_on(records, lookup)
         present |= found
         if found:
             note += feature_sentence(found)
+        attr = feature_attr(found)
+        table_rows[-1] = table_rows[-1].replace("<tr>", f'<tr data-features="{esc(attr)}">', 1)
         blocks.append(
-            f'''<section class="panel" id="aa-{esc(og)}">
+            f'''<section class="panel aln-block" id="aa-{esc(og)}" data-features="{esc(attr)}">
               <h2>{esc(og)}</h2>
               <p class="note">{note}</p>
               {legend}
-              <div class="aln">{protein_blocks(records, domains_for=lookup)}</div>
+              <div class="aln">{protein_blocks(records, domains_for=lookup, info=info, seq_ids=seq_ids)}</div>
             </section>'''
         )
     card_html = cards(
@@ -1367,6 +1506,7 @@ def render_proteins(
         <span><i class="aaNeg"></i>Negative</span>
         <span><i class="aaG"></i>Glycine</span>
         <span><i class="bg" style="background:#f4ecdc"></i>gap</span>
+        <span><i style="background:#f4e4bc"></i>Candidate gene</span>
       </div>
       <div class="scroller">
         <table>
@@ -1876,9 +2016,10 @@ def main() -> None:
     )
     seq_ids = load_sequence_ids(protein_dir)
     titles = orthogroup_titles(args.families)
+    candidates = candidate_index(args.families)
     (outdir / "genomes.html").write_text(render_genomes(rows))
-    (outdir / "protein_alignments.html").write_text(render_proteins(ogs, protein_dir, domain_index, seq_ids))
-    (outdir / "codon_alignments.html").write_text(render_codons(report, codon_dir, domain_index, seq_ids))
+    (outdir / "protein_alignments.html").write_text(render_proteins(ogs, protein_dir, domain_index, seq_ids, candidates))
+    (outdir / "codon_alignments.html").write_text(render_codons(report, codon_dir, domain_index, seq_ids, candidates))
     (outdir / "structures.html").write_text(render_structures(ogs, protein_dir, domain_index, seq_ids, titles))
     copy_table(args.busco, outdir / "tables" / "busco_summary.tsv")
     copy_table(args.codon_report, outdir / "tables" / "codon_alignment_report.tsv")

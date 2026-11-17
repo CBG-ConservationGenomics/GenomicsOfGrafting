@@ -271,6 +271,168 @@ class SpeciesTreeHeatmapTest(unittest.TestCase):
             seqs["Sly"],
         )
 
+    def test_resolved_orthofinder_tree_matches_prefixed_protein_ids(self) -> None:
+        seqs = {
+            "Ath": "Ath_clean_Ath|Arabidopsis_thaliana|NP_001318882.1",
+            "Sly": "Sly_clean_Sly|Solanum_lycopersicum|Solyc05g051380.2.1",
+            "Nbe": "Nbe_clean_Nbe|Nicotiana_benthamiana|Niben101Scf00173g09005.1",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            families = root / "families.tsv"
+            wide = root / "wide.tsv"
+            labels = root / "labels.tsv"
+            pairs = root / "pairs.tsv"
+            genes = root / "Gene_Trees"
+            resolved = root / "Resolved_Gene_Trees"
+            genes.mkdir()
+            resolved.mkdir()
+            families.write_text(
+                "Orthogroup\tgenes_of_interest\tquery_species_ids\tn_members\t"
+                "n_species_with_members\tmean_pct_id_to_ref\tmin_pct_id_to_ref\tmax_pct_id_to_ref\n"
+                "OG0001\tWOX13\tAth\t3\t3\t70\t50\t100\n"
+            )
+            wide.write_text("Orthogroup\tbest_pct_id_Ath\tbest_pct_id_Sly\tbest_pct_id_Nbe\nOG0001\t100\t70\t60\n")
+            labels.write_text(
+                "Orthogroup\tlabel\tsequence_id\tspecies_id\tis_reference\n"
+                + "".join(
+                    f"OG0001\t{sid}\t{seq_id}\t{sid}\t{'yes' if sid == 'Ath' else ''}\n"
+                    for sid, seq_id in seqs.items()
+                )
+            )
+            pairs.write_text(
+                "Orthogroup\tseq_a\tseq_b\tlabel_a\tlabel_b\tspecies_a\tspecies_b\tpct_identity\treference_id\n"
+                f"OG0001\t{seqs['Ath']}\t{seqs['Sly']}\tAth\tSly\tAth\tSly\t70\t{seqs['Ath']}\n"
+                f"OG0001\t{seqs['Ath']}\t{seqs['Nbe']}\tAth\tNbe\tAth\tNbe\t60\t{seqs['Ath']}\n"
+                f"OG0001\t{seqs['Sly']}\t{seqs['Nbe']}\tSly\tNbe\tSly\tNbe\t55\t{seqs['Ath']}\n"
+            )
+            # Gene_Trees uses a different order and internal ids. The resolved tree is the one drawn.
+            (genes / "OG0001_tree.txt").write_text(
+                f"({seqs['Sly'].replace('|', '_')}:0.2,{seqs['Nbe'].replace('|', '_')}:0.2,{seqs['Ath'].replace('|', '_')}:0.2);\n"
+            )
+            (resolved / "OG0001_tree.txt").write_text(
+                "("
+                f"{seqs['Nbe'].replace('|', '_')}:0.4,"
+                f"({seqs['Ath'].replace('|', '_')}:0.1,{seqs['Sly'].replace('|', '_')}:0.2):0.3"
+                ");\n"
+            )
+            (root / "SequenceIDs.txt").write_text(f"0_7: {seqs['Ath']}\n")
+            out = root / "report"
+            sys.argv = [
+                "curate_results.py",
+                "--families",
+                str(families),
+                "--wide-identity",
+                str(wide),
+                "--identity-matrix-pairs",
+                str(pairs),
+                "--identity-matrix-labels",
+                str(labels),
+                "--gene-trees",
+                str(genes),
+                "--resolved-gene-trees",
+                str(resolved),
+                "--sequence-ids",
+                str(root / "SequenceIDs.txt"),
+                "--outdir",
+                str(out),
+            ]
+            report.main()
+            html = (out / "index.html").read_text()
+            payload = html.split('<script id="payload" type="application/json">', 1)[1]
+            payload = payload.split("</script>", 1)[0]
+            family = json.loads(payload)["families"][0]
+            self.assertIn("beside the identity matrices", (out / "README.txt").read_text())
+        # Resolved tree: Nbe is the smaller clade, then Ath before Sly. Gene_Trees is not used.
+        self.assertEqual(family["gene_tree"]["order"], [seqs["Nbe"], seqs["Ath"], seqs["Sly"]])
+        self.assertEqual(family["matrix"]["full"], [seqs["Nbe"], seqs["Ath"], seqs["Sly"]])
+        self.assertIn("heat-tree", html)
+        self.assertEqual(
+            report.match_gene_tip("Ath_clean_0_7", list(seqs.values()), {"0_7": seqs["Ath"]}),
+            seqs["Ath"],
+        )
+
+
+class FamilyColumnTest(unittest.TestCase):
+    def test_name_interspecific_identity_and_feature_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            genes = Path(tmp) / "genes.txt"
+            genes.write_text(
+                "At5g11030\tArabidopsis thaliana ALF4\n"
+                "At5g48150\tArabidopsis thaliana PAT1\n"
+                "At2g04890\tArabidopsis thaliana WOX2\n"
+            )
+            symbols = report.load_symbols(str(genes))
+        row = {
+            "Orthogroup": "OG0001905",
+            "genes_of_interest": "At5g11030",
+            "query_species_ids": "Ath",
+            "reference_gene": "At5g11030",
+            "reference_species": "Arabidopsis thaliana",
+            "interpro_domains": "IPR001356:Homeobox; IPR000000:WUS box",
+            "signalp": "SP(Sec/SPI)",
+            "deeptmhmm": "SSSSSMMMMMMMMSS",
+        }
+        species = [
+            {"id": "Ath_clean_Ath"},
+            {"id": "Cpe_clean_Cpe"},
+            {"id": "Nbe_clean_Nbe"},
+            {"id": "Sly_clean_Sly"},
+        ]
+        wide = [{
+            "Orthogroup": "OG0001905",
+            "best_pct_id_Ath_clean_Ath": "100",
+            "best_pct_id_Cpe_clean_Cpe": "47",
+            "best_pct_id_Nbe_clean_Nbe": "45",
+            "best_pct_id_Sly_clean_Sly": "45",
+        }]
+        record = report.build_records([row], wide, [], [], species, symbols)[0]
+        self.assertEqual(record["name"], "ALF4")
+        self.assertEqual(record["best_interspecific"], 47)
+        self.assertEqual(record["n_features"], 4)
+        self.assertIn("2 domains", record["feature_note"])
+        self.assertIn("signal peptide", record["feature_note"])
+        self.assertIn("1 transmembrane helix", record["feature_note"])
+        shared = dict(row, genes_of_interest="At5g48150;At2g04890", reference_gene="At2g04890")
+        named = report.build_records([shared], wide, [], [], species, symbols)[0]
+        self.assertEqual(named["name"], "WOX2")
+
+    def test_signalp_comment_header_selects_the_family(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "signalp.tsv"
+            path.write_text(
+                "# SignalP-6.0\n"
+                "# ID\tPrediction\tOTHER\tSP(Sec/SPI)\tLIPO(Sec/SPII)\tTAT(Tat/SPI)\tCS Position\n"
+                "Ath|Arabidopsis_thaliana|NP_1\tSP\t0.01\t0.98\t0.00\t0.00\tCS pos: 22-23. Pr: 0.9\n"
+                "Ath|Arabidopsis_thaliana|NP_2\tOTHER\t0.99\t0.01\t0.00\t0.00\t\n"
+                "Sly|Solanum_lycopersicum|Solyc01g000010.1\tLIPO\t0.01\t0.01\t0.97\t0.00\tCS pos: 18-19. Pr: 0.8\n"
+            )
+            index = report.family_table.index_signalp(report.family_table.read_signalp_rows(str(path)))
+        self.assertEqual(index["Ath|Arabidopsis_thaliana|NP_1"], "SP")
+        self.assertEqual(index["NP_2"], "OTHER")
+        row = {
+            "Orthogroup": "OG1",
+            "genes_of_interest": "At1g01010",
+            "reference_id": "Ath_clean_Ath|Arabidopsis_thaliana|NP_1",
+            "member_ids": "Ath_clean_Ath|Arabidopsis_thaliana|NP_1",
+            "signalp": "",
+        }
+        other = {
+            "Orthogroup": "OG2",
+            "genes_of_interest": "At1g01020",
+            "reference_id": "Ath|Arabidopsis_thaliana|NP_2",
+            "member_ids": "Ath|Arabidopsis_thaliana|NP_2",
+            "signalp": "",
+        }
+        wide = [{"Orthogroup": "OG1", "best_pct_id_Ath": "100"}, {"Orthogroup": "OG2", "best_pct_id_Ath": "80"}]
+        species = [{"id": "Ath"}]
+        records = report.build_records([row, other], wide, [], [], species, {}, index)
+        by_og = {item["orthogroup"]: item for item in records}
+        self.assertTrue(by_og["OG1"]["has_signal"])
+        self.assertEqual(by_og["OG1"]["signalp"], "SP")
+        self.assertFalse(by_og["OG2"]["has_signal"])
+        self.assertTrue(report.family_table.is_signal_prediction("TAT"))
+
 
 if __name__ == "__main__":
     unittest.main()

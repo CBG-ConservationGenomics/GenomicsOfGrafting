@@ -17,6 +17,9 @@ process CURATE_RESULTS {
     path candidate_check
     path species_tree
     path gene_trees
+    path resolved_gene_trees
+    path sequence_ids
+    path genes_of_interest
     path interproscan
     path signalp
     path deeptmhmm
@@ -33,6 +36,20 @@ process CURATE_RESULTS {
 
     script:
     def runtimeSeconds = java.time.Duration.between(workflow.start.toInstant(), java.time.Instant.now()).toSeconds()
+    def geneArgs = []
+    if (gene_trees.exists() && gene_trees.isDirectory()) {
+        geneArgs << "--gene-trees ${gene_trees}"
+    }
+    if (resolved_gene_trees.exists() && resolved_gene_trees.isDirectory()) {
+        geneArgs << "--resolved-gene-trees ${resolved_gene_trees}"
+    }
+    if (sequence_ids.exists() && sequence_ids.size() > 0) {
+        geneArgs << "--sequence-ids ${sequence_ids}"
+    }
+    def geneArg = geneArgs.join(' ')
+    def geneNote = geneArg
+        ? "Curated report gene-tree arguments: ${geneArg}"
+        : "Curated report has no OrthoFinder gene-tree directory"
     """
     set -euo pipefail
 
@@ -58,13 +75,7 @@ process CURATE_RESULTS {
         echo "Curated report has no species tree file" >&2
     fi
 
-    GENE_ARG=""
-    if [ -d "${gene_trees}" ]; then
-        GENE_ARG="--gene-trees ${gene_trees}"
-        echo "Curated report will draw OrthoFinder gene trees from ${gene_trees}" >&2
-    else
-        echo "Curated report has no OrthoFinder gene-tree directory" >&2
-    fi
+    echo "${geneNote}" >&2
 
     curate_results.py \\
         --families ${families} \\
@@ -76,7 +87,9 @@ process CURATE_RESULTS {
         --identity-matrix-pairs ${matrix_pairs} \\
         --identity-matrix-labels ${matrix_labels} \\
         \$TREE_ARG \\
-        \$GENE_ARG \\
+        ${geneArg} \\
+        --genes-of-interest ${genes_of_interest} \\
+        --signalp ${signalp} \\
         --runtime-seconds ${runtimeSeconds} \\
         --outdir .
 
@@ -93,6 +106,8 @@ process CURATE_RESULTS {
         TM_ARG="--deeptmhmm ${deeptmhmm}"
     fi
 
+    # Highlight the candidate gene id on the protein and codon alignments.
+    # A feature switch keeps only the alignments that have that feature.
     write_summary_pages.py \\
         --provenance ${provenance_files} \\
         --busco ${busco_summary} \\

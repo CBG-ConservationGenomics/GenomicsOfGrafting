@@ -13,13 +13,17 @@ process MAP_FEATURES_TO_STRUCTURE {
     path "versions.yml", emit: versions
 
     script:
+    def py = file("${workflow.projectDir}/bin/map_features_to_structure.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/map_features_to_structure.py")
+    }
     """
     set -euo pipefail
 
     SUB=""
     [ -s "${substitutions}" ] && SUB="--substitutions ${substitutions}"
 
-    map_features_to_structure.py \\
+    python3 ${py} \\
         --features ${features} \\
         --models-dir ${models_dir} \\
         \$SUB \\

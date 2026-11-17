@@ -47,7 +47,7 @@ nextflow run workflows/alphafold.nf -profile gpu \
   --outdir alphafold_results
 ```
 
-Prefer **LocalColabFold**. Tune `conf/gpu.config` for your GPU queue/container.
+A host `colabfold_batch` is used when it is on `PATH`. Otherwise the workflow runs `ghcr.io/sokrypton/colabfold:1.6.0-cuda12` (`--colabfold_image`) with Docker or Singularity/Apptainer and stores the weights in `colabfold_cache` next to the run (`--colabfold_cache` to put that directory somewhere else). When the GPU node cannot reach `ghcr.io`, pull the image elsewhere (`apptainer pull colabfold_1.6.0-cuda12.sif docker://ghcr.io/sokrypton/colabfold:1.6.0-cuda12`) and pass that `.sif` as `--colabfold_image`. `--af_msa_mode single_sequence` skips the remote MSA server. Tune `conf/gpu.config` for the GPU queue. The driver must support CUDA 12.
 
 ## 3. CPU structure comparison (`workflows/compare_structures.nf`)
 

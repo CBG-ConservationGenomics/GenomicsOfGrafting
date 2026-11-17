@@ -105,6 +105,20 @@ class DomainMappingTest(unittest.TestCase):
             domains_for=lookup,
         )
         self.assertIn("Homeobox domain", html)
+        marked = pages.protein_blocks(
+            [
+                ("Sly_Solanum_lycopersicum_Solyc01g000010.1", "MKTFAA"),
+                ("Ath_Arabidopsis_thaliana_NP_195280.1", "MK--TFAA"),
+            ],
+            info={
+                "reference": "Ath|Arabidopsis_thaliana|NP_195280.1",
+                "gene": "WOX13",
+                "matched": ["Ath|Arabidopsis_thaliana|NP_195280.1"],
+            },
+        )
+        self.assertLess(marked.index("seq ref"), marked.index("Sly_Solanum"))
+        self.assertIn("WOX13", marked)
+        self.assertIn('class="lab cand"', marked)
         self.assertIn("WUS box", html)
         self.assertIn('class="dom on"', html)
         self.assertIn("IPR001356", html)
@@ -173,6 +187,31 @@ class DomainMappingTest(unittest.TestCase):
         self.assertIn("kind-signal", html)
         self.assertIn("kind-transmembrane", html)
         self.assertIn("kind-glycan", html)
+        self.assertIn('data-features="signal transmembrane glycan"', html)
+        self.assertIn("keep only the alignments that have it", html)
+
+    def test_feature_switches_mark_alignments_that_have_them(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "OG_BOTH.fa").write_text(">Ath|Arabidopsis_thaliana|NP_1\nMKNGTFAA\n")
+            (root / "OG_DOMAIN.fa").write_text(">Ath|Arabidopsis_thaliana|NP_195280.1\nAAAA\n")
+            (root / "OG_NONE.fa").write_text(">Sly|Solanum_lycopersicum|NP_9\nAAAA\n")
+            ips = root / "interproscan.tsv"
+            ips.write_text(IPS)
+            index = pages.combine_indexes(
+                pages.parse_interpro(ips),
+                pages.glycans_from_alignments(root, ["OG_BOTH", "OG_DOMAIN", "OG_NONE"]),
+            )
+            html = pages.render_proteins(
+                ["OG_BOTH", "OG_DOMAIN", "OG_NONE"],
+                root,
+                index,
+                {},
+            )
+        self.assertIn('id="aa-OG_BOTH" data-features="glycan"', html)
+        self.assertIn('id="aa-OG_DOMAIN" data-features="interpro"', html)
+        self.assertIn('id="aa-OG_NONE" data-features=""', html)
+        self.assertIn("have the selected features", html)
 
 
 if __name__ == "__main__":

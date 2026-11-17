@@ -164,6 +164,29 @@ def locus_species(token: str) -> str | None:
     return None
 
 
+def characterized_symbol(gene_name: str, taxon: str) -> str:
+    """Gene symbol written with the characterized species, ignoring a locus or protein id."""
+    words = (taxon or "").split()
+    if len(words) >= 3:
+        symbol = re.sub(r"\(.*?\)", "", " ".join(words[2:])).strip()
+        if symbol:
+            return symbol
+    gene_name = (gene_name or "").strip()
+    if gene_name and not is_identifier(gene_name):
+        return gene_name
+    return ""
+
+
+def is_identifier(name: str) -> bool:
+    """True for a locus or protein accession rather than a gene symbol."""
+    token = (name or "").strip()
+    if not token or "|" in token:
+        return True
+    if locus_species(token):
+        return True
+    return bool(re.match(r"(?:NP|XP|WP|YP|AT)_\d+", token, re.IGNORECASE))
+
+
 def split_pieces(gene_name: str) -> tuple[tuple[str, ...], bool]:
     like = bool(LIKE_SUFFIX.search(gene_name))
     text = LIKE_SUFFIX.sub("", gene_name).strip()

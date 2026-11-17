@@ -33,14 +33,34 @@ def read_names(path: Path) -> list[str]:
     return names
 
 
+def _species_key(name: str) -> str:
+    name = name.strip().strip("'\"")
+    name = name.split("|", 1)[0]
+    return name.replace(".", "_")
+
+
+def same_species(foreground: str, tip: str) -> bool:
+    """OrthoFinder writes Ath.clean.faa plus Ath|... as the tip Ath_clean_Ath."""
+    left, right = _species_key(foreground), _species_key(tip)
+    if not left or not right:
+        return False
+    if left.lower() == right.lower():
+        return True
+    longer, shorter = (left, right) if len(left) >= len(right) else (right, left)
+    return longer.lower().startswith(shorter.lower() + "_")
+
+
 def on_tree(names: list[str], tips: list[str]) -> list[str]:
-    present = set(tips)
+    """Foreground names in file order, written as the tip label on this tree."""
     seen: set[str] = set()
     kept: list[str] = []
     for name in names:
-        if name in present and name not in seen:
-            seen.add(name)
-            kept.append(name)
+        for tip in tips:
+            if tip in seen or not same_species(name, tip):
+                continue
+            seen.add(tip)
+            kept.append(tip)
+            break
     return kept
 
 

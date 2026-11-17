@@ -1,7 +1,6 @@
 process HYPHY_SELECTION {
     tag "${og_id}"
     label 'process_high'
-    conda "${projectDir}/conf/hyphy.yml"
     publishDir "${params.outdir}/10_evolutionary_patterns/selection/${og_id}", mode: 'copy'
 
     input:
@@ -46,7 +45,7 @@ process HYPHY_SELECTION {
     if [ "\$STATUS" != "ok" ]; then
         write_row "${og_id}" HYPHY "" "\$NOTE" skipped
     elif ! command -v hyphy >/dev/null 2>&1; then
-        write_row "${og_id}" HYPHY "" "hyphy not on PATH; -profile conda installs conf/hyphy.yml" skipped
+        write_row "${og_id}" HYPHY "" "hyphy not on PATH; it is installed with the pipeline conda env" skipped
     else
         BRANCH_ARGS=""
         if [ "\$N_FG" -gt 0 ]; then
@@ -88,6 +87,18 @@ process HYPHY_SELECTION {
             write_row "${og_id}" RELAX "" "need both foreground and background branches" skipped
         fi
         set -e
+    fi
+
+    # Nextflow drops every output from this task when one optional file is
+    # absent. A skipped family still has to leave the tree, a json file, and a log.
+    if [ ! -s "${og_id}.fg.nwk" ]; then
+        printf '(skipped);\\n' > ${og_id}.fg.nwk
+    fi
+    if ! compgen -G '*.json' > /dev/null; then
+        printf '{}\\n' > ${og_id}.not_run.json
+    fi
+    if ! compgen -G '*.log' > /dev/null; then
+        printf 'HyPhy was not run.\\n' > ${og_id}.hyphy.log
     fi
 
     set +e

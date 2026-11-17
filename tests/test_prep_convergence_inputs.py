@@ -23,6 +23,11 @@ class ScenarioTest(unittest.TestCase):
     def test_foreground_keeps_file_order_and_tree_membership(self) -> None:
         self.assertEqual(prep.on_tree(["Cpe", "Sly", "Ath", "Sly"], ["Ath", "Sly"]), ["Sly", "Ath"])
 
+    def test_orthofinder_prefixed_tip_matches_the_species_id(self) -> None:
+        tips = ["Ath_clean_Ath", "Cpe_clean_Cpe", "Sly_clean_Sly", "Nbe_clean_Nbe"]
+        self.assertEqual(prep.on_tree(["Ath", "Sly", "Nbe"], tips), ["Ath_clean_Ath", "Sly_clean_Sly", "Nbe_clean_Nbe"])
+        self.assertEqual(prep.on_tree(["Ath_clean", "Sly.clean"], tips), ["Ath_clean_Ath", "Sly_clean_Sly"])
+
 
 if __name__ == "__main__":
     unittest.main()

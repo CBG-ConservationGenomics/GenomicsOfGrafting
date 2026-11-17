@@ -12,10 +12,14 @@ process PARSE_MULTIMER_INTERFACES {
     path "versions.yml", emit: versions
 
     script:
+    def py = file("${workflow.projectDir}/bin/parse_multimer_interfaces.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/parse_multimer_interfaces.py")
+    }
     """
     set -euo pipefail
 
-    parse_multimer_interfaces.py \\
+    python3 ${py} \\
         --models-dir ${models_dir} \\
         --manifest ${manifest} \\
         --outdir . \\

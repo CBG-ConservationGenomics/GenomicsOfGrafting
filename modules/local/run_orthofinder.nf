@@ -12,6 +12,8 @@ process RUN_ORTHOFINDER {
     path "OrthoFinder/Results_*/MultipleSequenceAlignments", emit: alignments
     path "OrthoFinder/Results_*/Species_Tree/SpeciesTree_rooted.txt", emit: species_tree
     path "OrthoFinder/Results_*/Gene_Trees", optional: true, emit: gene_trees
+    path "OrthoFinder/Results_*/Resolved_Gene_Trees", optional: true, emit: resolved_gene_trees
+    path "OrthoFinder/Results_*/WorkingDirectory/SequenceIDs.txt", optional: true, emit: sequence_ids
     path "versions.yml", emit: versions
 
     script:

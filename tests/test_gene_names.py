@@ -130,6 +130,18 @@ class ResolveLocusTest(unittest.TestCase):
         self.assertEqual(method, "description")
         self.assertEqual(view.row["original_id"], "Solyc04g078650.4.1")
 
+    def test_symbol_after_the_species_is_kept(self) -> None:
+        self.assertEqual(
+            gene_names.characterized_symbol("At5g11030", "Arabidopsis thaliana ALF4"),
+            "ALF4",
+        )
+        self.assertEqual(
+            gene_names.characterized_symbol("At1g04550", "Arabidopsis thaliana IAA12(synonym:BDL)"),
+            "IAA12",
+        )
+        self.assertEqual(gene_names.characterized_symbol("WOX4", "Solanum lycopersicum"), "WOX4")
+        self.assertEqual(gene_names.characterized_symbol("At5g11030", "Arabidopsis thaliana"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

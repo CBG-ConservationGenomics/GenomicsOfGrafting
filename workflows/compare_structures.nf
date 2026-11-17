@@ -40,9 +40,11 @@ workflow {
 }
 
 workflow.onComplete {
-    log.info """
-    Structure comparison complete.
-      Summary : ${params.outdir}/09_structure_comparison/structure_comparison_summary.tsv
-      Subs    : ${params.outdir}/09_structure_comparison/substitutions.tsv
-    """.stripIndent()
+    if (workflow.success) {
+        log.info """
+        Structure comparison complete.
+          Summary : ${params.outdir}/09_structure_comparison/structure_comparison_summary.tsv
+          Subs    : ${params.outdir}/09_structure_comparison/substitutions.tsv
+        """.stripIndent()
+    }
 }

@@ -78,13 +78,97 @@ def index_interpro(rows: list[dict]) -> dict[str, str]:
     return {k: "; ".join(sorted(v))[:2000] for k, v in by_prot.items()}
 
 
+def protein_keys(seq_id: str) -> list[str]:
+    """Forms of one protein id. OrthoFinder may prefix a species name or rewrite '|' as '_'."""
+    token = (seq_id or "").strip().split()[0].strip("'\"")
+    if not token:
+        return []
+    keys = [token, token.replace("|", "_")]
+    tail = token.split("|")[-1]
+    if tail not in keys:
+        keys.append(tail)
+    last = token.replace("|", "_").split("_")[-1]
+    if len(last) >= 4 and last not in keys:
+        keys.append(last)
+    return keys
+
+
+def is_signal_prediction(text: str) -> bool:
+    """True for a SignalP signal peptide. OTHER is the no-peptide call. LIPO and TAT are peptides too."""
+    token = (text or "").strip().upper()
+    if not token or token in {"OTHER", "NO_SP", "NONE", "NO", "GLOB", "GLOBULAR", "-", "NA"}:
+        return False
+    if token.startswith("OTHER"):
+        return False
+    return token.startswith(("SP", "LIPO", "TAT", "SEC", "PILIN")) or "SIGNAL" in token
+
+
+def read_signalp_rows(path: str | None) -> list[dict]:
+    """SignalP 6 writes its column names on a '# ID' line, which a normal TSV reader drops."""
+    if not path or not Path(path).exists() or Path(path).stat().st_size == 0:
+        return []
+    lines = Path(path).read_text(errors="replace").splitlines()
+    gff = []
+    table = []
+    for line in lines:
+        raw = line.strip()
+        if not raw or raw.startswith("##"):
+            continue
+        if raw.startswith("#"):
+            body = raw[1:].strip()
+            first = body.split("\t")[0].strip().lstrip("#").lower()
+            if first == "id":
+                table.append(body)
+            continue
+        parts = raw.split("\t")
+        if len(parts) >= 8 and parts[2].lower().find("signal") >= 0:
+            gff.append(parts)
+            continue
+        table.append(raw)
+    if gff and not table:
+        return [{"ID": parts[0].split()[0], "Prediction": "SP"} for parts in gff]
+    if not table:
+        return []
+    import io
+
+    text = "".join(line if line.endswith("\n") else line + "\n" for line in table)
+    return list(csv.DictReader(io.StringIO(text), delimiter="\t"))
+
+
 def index_signalp(rows: list[dict]) -> dict[str, str]:
     out = {}
     for r in rows:
-        q = r.get("ID") or r.get("# ID") or r.get("name") or list(r.values())[0]
-        pred = r.get("Prediction") or r.get("SP") or r.get("prediction") or ""
-        out[q] = pred
+        q = r.get("ID") or r.get("# ID") or r.get("#ID") or r.get("id") or r.get("name") or ""
+        if not q and r:
+            q = list(r.values())[0]
+        pred = r.get("Prediction") or r.get("prediction") or r.get("SP") or ""
+        q = str(q or "").split()[0].strip()
+        pred = str(pred or "").strip()
+        if not q or q.lower() in {"id", "#id"}:
+            continue
+        for key in protein_keys(q):
+            out.setdefault(key, pred)
     return out
+
+
+def lookup_annotation(index: dict, seq_id: str) -> str:
+    for key in protein_keys(seq_id):
+        found = index.get(key)
+        if found:
+            return found
+    return ""
+
+
+def signal_for_members(members: list[str], index: dict[str, str]) -> str:
+    """A positive SignalP call on any member, otherwise the first call in the family."""
+    fallback = ""
+    for member in members:
+        pred = lookup_annotation(index, member)
+        if is_signal_prediction(pred):
+            return pred
+        if pred and not fallback:
+            fallback = pred
+    return fallback
 
 
 def index_deeptmhmm(rows: list[dict]) -> dict[str, str]:
@@ -118,9 +202,6 @@ def annotate_for_members(members: list[str], eggnog, ipr, signalp, tmhmm) -> dic
         if m in ipr and not result["interpro_domains"]:
             result["interpro_domains"] = ipr[m]
             hit = True
-        if m in signalp and not result["signalp"]:
-            result["signalp"] = signalp[m]
-            hit = True
         if m in tmhmm and not result["deeptmhmm"]:
             result["deeptmhmm"] = tmhmm[m]
             hit = True
@@ -128,6 +209,7 @@ def annotate_for_members(members: list[str], eggnog, ipr, signalp, tmhmm) -> dic
             result["annotation_source_id"] = m
         if result["eggnog_description"] and result["interpro_domains"]:
             break
+    result["signalp"] = signal_for_members(members, signalp)
     return result
 
 
@@ -158,7 +240,7 @@ def main() -> None:
                 )
         ipr = index_interpro(raw_rows)
 
-    signalp = index_signalp(read_tsv(args.signalp))
+    signalp = index_signalp(read_signalp_rows(args.signalp))
     tmhmm = index_deeptmhmm(read_tsv(args.deeptmhmm))
 
     # wide identity: closest protein to the reference in each species, plus the species mean

@@ -13,6 +13,9 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import gene_names
+import make_family_table as family_table
+
 
 SPECIES_LABELS = {
     "Sly": "S. lycopersicum",
@@ -39,9 +42,25 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--gene-trees",
         default=None,
-        help="OrthoFinder Gene_Trees directory. Each family's tree is drawn beside its identity matrix",
+        help="OrthoFinder Gene_Trees directory, or a Results directory that contains it",
+    )
+    p.add_argument(
+        "--resolved-gene-trees",
+        default=None,
+        help="OrthoFinder Resolved_Gene_Trees directory. Used when that rooted tree exists",
+    )
+    p.add_argument(
+        "--sequence-ids",
+        default=None,
+        help="OrthoFinder WorkingDirectory/SequenceIDs.txt, used to translate internal tip ids",
     )
     p.add_argument("--candidate-check", default=None, help="candidate_cds_check.tsv")
+    p.add_argument(
+        "--genes-of-interest",
+        default=None,
+        help="Gene list. A symbol written after the species is the Name column",
+    )
+    p.add_argument("--signalp", default=None, help="SignalP prediction table used by the Signal peptide filter")
     p.add_argument(
         "--runtime-seconds",
         type=float,
@@ -411,26 +430,56 @@ def _id_key(value: str) -> str:
     return value.strip().strip("'\"").replace("|", "_")
 
 
-def load_sequence_aliases(gene_dir: Path) -> dict[str, str]:
-    """OrthoFinder internal id (0_42) to the original sequence id, when that file is staged."""
+_ACCESSION = re.compile(
+    r"(Solyc\d+g\d+(?:\.\d+){0,2}|AT[1-5MC]G\d+(?:\.\d+)?|Niben\d+Scf\w+g\d+(?:\.\d+)?|(?:XP|NP|WP|YP)_\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_INTERNAL_ID = re.compile(r"(?:^|_)(\d+_\d+)$")
+
+
+def _accession(value: str) -> str:
+    match = _ACCESSION.search((value or "").replace("|", "_"))
+    return match.group(1).upper() if match else ""
+
+
+def _read_sequence_ids(path: Path, mapping: dict[str, str]) -> None:
+    if not path.is_file() or path.stat().st_size == 0:
+        return
+    for line in path.read_text(errors="replace").splitlines():
+        if ":" not in line:
+            continue
+        internal, original = line.split(":", 1)
+        original = original.strip().split()[0].rstrip(",")
+        if internal.strip() and original and internal.strip() not in mapping:
+            mapping[internal.strip()] = original
+
+
+def load_sequence_aliases(gene_dir: Path, extra: str | None = None) -> dict[str, str]:
+    """OrthoFinder internal id (0_42) to the original sequence id."""
     mapping: dict[str, str] = {}
+    if extra:
+        _read_sequence_ids(Path(extra), mapping)
     candidates = [
         gene_dir / "SequenceIDs.txt",
+        gene_dir / "WorkingDirectory" / "SequenceIDs.txt",
         gene_dir.parent / "SequenceIDs.txt",
         gene_dir.parent / "WorkingDirectory" / "SequenceIDs.txt",
     ]
     for path in candidates:
-        if not path.is_file() or path.stat().st_size == 0:
-            continue
-        for line in path.read_text(errors="replace").splitlines():
-            if ":" not in line:
-                continue
-            internal, original = line.split(":", 1)
-            original = original.strip().split()[0].rstrip(",")
-            if internal.strip() and original:
-                mapping[internal.strip()] = original
-        break
+        before = len(mapping)
+        _read_sequence_ids(path, mapping)
+        if len(mapping) > before:
+            break
     return mapping
+
+
+def _alias_for(tip: str, aliases: dict[str, str]) -> str | None:
+    if tip in aliases:
+        return aliases[tip]
+    match = _INTERNAL_ID.search(tip)
+    if match and match.group(1) in aliases:
+        return aliases[match.group(1)]
+    return None
 
 
 def match_gene_tip(tip: str, seq_ids: list[str], aliases: dict[str, str]) -> str | None:
@@ -439,7 +488,7 @@ def match_gene_tip(tip: str, seq_ids: list[str], aliases: dict[str, str]) -> str
     if not raw or not seq_ids:
         return None
     options = [raw]
-    mapped = aliases.get(raw)
+    mapped = _alias_for(raw, aliases)
     if mapped and mapped not in options:
         options.append(mapped)
     exact = set(seq_ids)
@@ -448,9 +497,13 @@ def match_gene_tip(tip: str, seq_ids: list[str], aliases: dict[str, str]) -> str
             return option
     grouped: dict[str, list[str]] = {}
     tails: dict[str, list[str]] = {}
+    accessions: dict[str, list[str]] = {}
     for seq_id in seq_ids:
         grouped.setdefault(_id_key(seq_id), []).append(seq_id)
         tails.setdefault(_id_key(seq_id.split("|")[-1]), []).append(seq_id)
+        accession = _accession(seq_id)
+        if accession:
+            accessions.setdefault(accession, []).append(seq_id)
     for option in options:
         hits = grouped.get(_id_key(option))
         if hits and len(set(hits)) == 1:
@@ -459,17 +512,61 @@ def match_gene_tip(tip: str, seq_ids: list[str], aliases: dict[str, str]) -> str
         hits = tails.get(_id_key(option.split("|")[-1]))
         if hits and len(set(hits)) == 1:
             return hits[0]
+    for option in options:
+        hits = accessions.get(_accession(option))
+        if hits and len(set(hits)) == 1:
+            return hits[0]
     return None
 
 
-def find_gene_tree(directory: Path, og: str) -> Path | None:
-    for name in (f"{og}_tree.txt", f"{og}.treefile", f"{og}_tree.nwk", f"{og}.nwk"):
+def _tree_file(directory: Path, og: str) -> Path | None:
+    for name in (f"{og}_tree.txt", f"{og}.treefile", f"{og}_tree.nwk", f"{og}.nwk", f"{og}.txt"):
         path = directory / name
         if path.is_file() and path.stat().st_size:
             return path
-    for path in sorted(directory.glob(f"{og}_tree.*")):
+    for path in sorted(directory.glob(f"{og}*tree*")):
         if path.is_file() and path.stat().st_size and path.suffix.lower() not in {".log", ".html"}:
             return path
+    return None
+
+
+def gene_tree_directories(*raw_paths: str | None) -> tuple[list[Path], list[Path]]:
+    """Resolved-tree folders first, then the original Gene_Trees folders."""
+    resolved: list[Path] = []
+    original: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(bucket: list[Path], path: Path) -> None:
+        resolved_path = path.resolve()
+        if resolved_path in seen or not path.is_dir():
+            return
+        seen.add(resolved_path)
+        bucket.append(path)
+
+    for raw in raw_paths:
+        if not raw:
+            continue
+        path = Path(raw)
+        if not path.is_dir():
+            continue
+        nested_resolved = path / "Resolved_Gene_Trees"
+        nested_genes = path / "Gene_Trees"
+        if nested_resolved.is_dir() or nested_genes.is_dir():
+            add(resolved, nested_resolved)
+            add(original, nested_genes)
+            continue
+        if "resolved" in path.name.lower():
+            add(resolved, path)
+        else:
+            add(original, path)
+    return resolved, original
+
+
+def find_gene_tree(directories: list[Path], og: str) -> Path | None:
+    for directory in directories:
+        found = _tree_file(directory, og)
+        if found is not None:
+            return found
     return None
 
 
@@ -525,27 +622,45 @@ def load_gene_tree(path: Path, seq_ids: list[str], aliases: dict[str, str]) -> t
 def load_gene_trees(
     directory: str | None,
     matrices: dict[str, dict],
+    resolved_directory: str | None = None,
+    sequence_ids: str | None = None,
 ) -> tuple[dict[str, dict], dict[str, str]]:
-    """One gene tree per orthogroup that has both a matrix and a Newick file."""
+    """One gene tree per orthogroup that has both a matrix and a Newick file.
+
+    A resolved OrthoFinder tree is preferred. The original Gene_Trees file is
+    used when the orthogroup has no resolved tree, which includes families
+    with fewer than four sequences.
+    """
     trees: dict[str, dict] = {}
     notes: dict[str, str] = {}
-    if not directory:
+    resolved_dirs, gene_dirs = gene_tree_directories(resolved_directory, directory)
+    if not resolved_dirs and not gene_dirs:
         return trees, notes
-    root = Path(directory)
-    if not root.is_dir():
-        return trees, notes
-    aliases = load_sequence_aliases(root)
+    aliases: dict[str, str] = {}
+    for folder in [*resolved_dirs, *gene_dirs]:
+        aliases.update(load_sequence_aliases(folder, sequence_ids))
+    if sequence_ids:
+        _read_sequence_ids(Path(sequence_ids), aliases)
     for og, matrix in matrices.items():
-        path = find_gene_tree(root, og)
-        if path is None:
-            notes[og] = f"no OrthoFinder gene tree file for {og}"
+        tree = None
+        note = ""
+        found_file = False
+        for folders in (resolved_dirs, gene_dirs):
+            path = find_gene_tree(folders, og)
+            if path is None:
+                continue
+            found_file = True
+            tree, note = load_gene_tree(path, matrix.get("full") or [], aliases)
+            if tree is not None:
+                break
+        if tree is not None:
+            trees[og] = tree
             continue
-        tree, note = load_gene_tree(path, matrix.get("full") or [], aliases)
-        if tree is None:
+        if not found_file:
+            notes[og] = f"no OrthoFinder gene tree file for {og}"
+        else:
             notes[og] = note
             print(f"[curate_results] {og}: {note}", file=sys.stderr)
-            continue
-        trees[og] = tree
     return trees, notes
 
 
@@ -654,6 +769,116 @@ def format_runtime(seconds: float | None) -> str:
     return f"{total}s"
 
 
+_SPECIES_CODES = {"Ath", "Sly", "Nbe", "Cpe"}
+_BINOMIALS = {
+    "arabidopsis thaliana": "Ath",
+    "solanum lycopersicum": "Sly",
+    "nicotiana benthamiana": "Nbe",
+    "cucurbita pepo": "Cpe",
+}
+
+
+def column_species(column_id: str) -> str:
+    """Short species code from a column such as Ath or Ath_clean_Ath."""
+    for token in re.split(r"[^A-Za-z]+", column_id or ""):
+        if token in _SPECIES_CODES:
+            return token
+    return column_id
+
+
+def reference_species_code(row: dict) -> str:
+    """Species code of the characterized gene in this family."""
+    genes = split_list(row.get("genes_of_interest"), ";")
+    queries = split_list(row.get("query_species_ids"), ";")
+    ref = (row.get("reference_gene") or "").strip()
+    for gene, sid in zip(genes, queries):
+        if gene == ref and sid:
+            return column_species(sid)
+    binomial = (row.get("reference_species") or "").strip().lower()
+    for name, sid in _BINOMIALS.items():
+        if binomial.startswith(name):
+            return sid
+    if queries:
+        return column_species(queries[0])
+    return ""
+
+
+def best_interspecific(identity: dict[str, float | None], reference_code: str) -> float | None:
+    """Highest identity from the characterized protein to a different species."""
+    values = []
+    for column, value in identity.items():
+        if value is None:
+            continue
+        if reference_code and column_species(column) == reference_code:
+            continue
+        values.append(value)
+    return max(values) if values else None
+
+
+def load_symbols(path: str | None) -> dict[str, str]:
+    """Locus or query name to the symbol written beside its species."""
+    if not path or not Path(path).is_file():
+        return {}
+    found: dict[str, str] = {}
+    for query in gene_names.load_queries(path):
+        symbol = gene_names.characterized_symbol(query.gene_name, query.taxon)
+        if symbol:
+            found[gene_names.norm(query.gene_name)] = symbol
+    return found
+
+
+def family_name(row: dict, symbols: dict[str, str]) -> str:
+    """Symbol of the characterized gene. A locus or protein id is not used."""
+    genes = split_list(row.get("genes_of_interest"), ";")
+    ref = (row.get("reference_gene") or "").strip()
+    for gene in [ref, *genes]:
+        symbol = symbols.get(gene_names.norm(gene)) if gene else ""
+        if symbol:
+            return symbol
+    preferred = (row.get("eggnog_preferred_name") or "").strip()
+    if preferred and preferred not in {"-", "NA"} and not gene_names.is_identifier(preferred):
+        return preferred
+    if ref and not gene_names.is_identifier(ref):
+        return ref
+    return ""
+
+
+def count_features(interpro: str, signalp: str, tm: str) -> tuple[int, str]:
+    """InterPro domains, one signal peptide, and each transmembrane helix."""
+    domains = [
+        part.strip()
+        for part in (interpro or "").split(";")
+        if part.strip() and part.strip() not in {"-", "NA", "."}
+    ]
+    signal = _is_signal(signalp) or (not _is_signal(signalp) and _is_signal(tm))
+    helices = _tm_helices(tm)
+    total = len(domains) + (1 if signal else 0) + helices
+    bits = []
+    if domains:
+        bits.append(f"{len(domains)} domain" + ("s" if len(domains) != 1 else ""))
+    if signal:
+        bits.append("signal peptide")
+    if helices:
+        bits.append(f"{helices} transmembrane helix" + ("es" if helices != 1 else ""))
+    return total, ", ".join(bits)
+
+
+def _is_signal(text: str) -> bool:
+    return family_table.is_signal_prediction(text)
+
+
+def _tm_helices(text: str) -> int:
+    token = (text or "").strip()
+    if not token or token.lower() in {"glob", "globular", "none", "no", "other"}:
+        return 0
+    compact = re.sub(r"\s+", "", token)
+    runs = re.findall(r"M{4,}", compact)
+    if runs:
+        return len(runs)
+    labeled = re.findall(r"tm(?:\s*helix)?|transmembrane", token, re.IGNORECASE)
+    return len(labeled)
+
+
 def species_from_wide(rows: list[dict]) -> list[dict]:
     if not rows:
         return []
@@ -674,6 +899,8 @@ def build_records(
     ranking: list[dict],
     folding: list[dict],
     species: list[dict],
+    symbols: dict[str, str] | None = None,
+    signal_index: dict[str, str] | None = None,
 ) -> list[dict]:
     wide_by = {r.get("Orthogroup", ""): r for r in wide}
     rank_by = {r.get("Orthogroup", ""): r for r in ranking}
@@ -694,6 +921,19 @@ def build_records(
         priority = num(rank.get("priority_score"))
         if priority is None:
             priority = num(fold.get("priority_score"))
+        signal_text = (row.get("signalp") or "").strip()
+        if signal_index:
+            members = [row.get("reference_id") or "", row.get("annotation_source_id") or ""]
+            members.extend(split_list(row.get("matched_members"), ";"))
+            members.extend(split_list(row.get("member_ids"), ","))
+            found = family_table.signal_for_members([item for item in members if item], signal_index)
+            if found:
+                signal_text = found
+        n_features, feature_note = count_features(
+            row.get("interpro_domains", ""),
+            signal_text,
+            row.get("deeptmhmm", ""),
+        )
         records.append(
             {
                 "orthogroup": og,
@@ -703,16 +943,20 @@ def build_records(
                 "reference": row.get("reference_id", ""),
                 "reference_gene": row.get("reference_gene", ""),
                 "reference_species": row.get("reference_species", ""),
+                "name": family_name(row, symbols or {}),
+                "best_interspecific": best_interspecific(identity, reference_species_code(row)),
+                "n_features": n_features,
+                "feature_note": feature_note,
                 "n_members": num(row.get("n_members")),
                 "n_species": num(row.get("n_species_with_members")),
                 "mean_id": num(row.get("mean_pct_id_to_ref")),
                 "min_id": num(row.get("min_pct_id_to_ref")),
                 "max_id": num(row.get("max_pct_id_to_ref")),
-                "name": row.get("eggnog_preferred_name", ""),
                 "description": row.get("eggnog_description", ""),
                 "gos": split_list(row.get("eggnog_gos"), ","),
                 "interpro": row.get("interpro_domains", ""),
-                "signalp": row.get("signalp", ""),
+                "signalp": signal_text,
+                "has_signal": _is_signal(signal_text) or _is_signal(row.get("deeptmhmm", "")),
                 "deeptmhmm": row.get("deeptmhmm", ""),
                 "annotation_from": row.get("annotation_source_id", ""),
                 "members": split_list(row.get("member_ids"), ","),
@@ -752,7 +996,13 @@ def write_readme(path: Path, copied: list[str]) -> None:
         "Open index.html in a browser. The page is self-contained:",
         "search, sort, and expand a row for annotation and phenotype detail.",
         "genomes.html has protein counts and BUSCO. protein_alignments.html",
-        "shows the OrthoFinder amino-acid alignments. Checkboxes on that page",
+        "shows the OrthoFinder amino-acid alignments. OrthoFinder gene trees are",
+        "drawn beside the identity matrices. The Name column is the characterized",
+        "gene symbol. Best interspecific %ID is the closest protein from another",
+        "species, and Features counts domains, signal peptides, and transmembrane",
+        "helices. The Signal peptide filter keeps families with a SignalP peptide.",
+        "On the alignment pages, a feature switch keeps alignments that have that feature.",
+        "Checkboxes on the alignment pages",
         "show or hide InterPro domains, signal peptides, transmembrane helices,",
         "and N-glycosylation sequons when those predictions exist.",
         "codon_alignments.html uses the same checkboxes on the codon alignment.",
@@ -1104,8 +1354,12 @@ ranked.addEventListener("change", () => { state.ranked = ranked.checked; draw();
 function isSignal(s) {
   if (!s) return false;
   const t = s.trim().toUpperCase();
-  if (!t || t === "OTHER" || t.startsWith("OTHER") || t === "NO_SP" || t === "NONE") return false;
-  return t.startsWith("SP") || t.includes("SIGNAL");
+  if (!t || t === "OTHER" || t.startsWith("OTHER") || t === "NO_SP" || t === "NONE" || t === "NA") return false;
+  return t.startsWith("SP") || t.startsWith("LIPO") || t.startsWith("TAT") || t.includes("SIGNAL");
+}
+function hasSignal(row) {
+  if (typeof row.has_signal === "boolean") return row.has_signal;
+  return isSignal(row.signalp) || isSignal(row.deeptmhmm);
 }
 function isTm(s) {
   if (!s) return false;
@@ -1151,7 +1405,7 @@ function compare(a, b) {
 function filtered() {
   return DATA.families.filter(row => {
     if (state.q && !haystack(row).includes(state.q)) return false;
-    if (state.signals && !isSignal(row.signalp)) return false;
+    if (state.signals && !hasSignal(row)) return false;
     if (state.ranked && !(row.priority_score > 0)) return false;
     return true;
   }).sort(compare);
@@ -1160,7 +1414,7 @@ function columns() {
   const cols = [
     { key: "orthogroup", label: "Orthogroup" },
     { key: "genes", label: "Genes of interest" },
-    { key: "name", label: "Name" }
+    { key: "name", label: "Name", title: "Gene symbol of the characterized gene" }
   ];
   DATA.species.forEach(sp => cols.push({
     key: "id:" + sp.id,
@@ -1168,7 +1422,8 @@ function columns() {
     title: "Closest protein to the reference in " + sp.label
   }));
   cols.push({ key: "max_id", label: "Best %ID", title: "Closest protein to the reference in this family" });
-  cols.push({ key: "features", label: "Features", nosort: true });
+  cols.push({ key: "best_interspecific", label: "Best interspecific %ID", title: "Highest identity between the characterized protein and a protein from another species" });
+  cols.push({ key: "n_features", label: "Features", title: "InterPro domains, signal peptides, and transmembrane helices" });
   if (DATA.has_ranking) cols.push({ key: "priority_score", label: "Priority" });
   if (DATA.has_folding) cols.push({ key: "fold_rank", label: "Fold rank" });
   return cols;
@@ -1516,7 +1771,7 @@ function badges(row) {
 function detail(row) {
   const items = [];
   const add = (label, html) => { if (html) items.push(`<dt>${label}</dt><dd>${html}</dd>`); };
-  const characterized = [row.reference_gene, row.reference_species].filter(Boolean).join(" · ");
+  const characterized = [row.name || row.reference_gene, row.reference_species].filter(Boolean).join(" · ");
   add("Characterized gene", esc(characterized));
   add("Description", esc(row.description));
   if (row.gos.length) add("GO", `<div class="chips">${row.gos.map(g => `<span class="chip">${esc(g)}</span>`).join("")}</div>`);
@@ -1551,7 +1806,10 @@ function draw() {
   const rows = filtered();
   const body = document.getElementById("body");
   if (!rows.length) {
-    body.innerHTML = `<tr><td class="empty" colspan="${columns().length + 1}">No families match.</td></tr>`;
+    const empty = state.signals && !state.q
+      ? "No families have a signal peptide."
+      : "No families match.";
+    body.innerHTML = `<tr><td class="empty" colspan="${columns().length + 1}">${empty}</td></tr>`;
   } else {
     body.innerHTML = rows.map(row => {
       const open = state.open === row.orthogroup;
@@ -1570,10 +1828,11 @@ function draw() {
         <td>${open ? "▾" : "▸"}</td>
         <td class="og">${esc(row.orthogroup)}</td>
         <td>${esc(row.genes)}</td>
-        <td class="name">${esc(row.name) || '<span class="muted">—</span>'}</td>
+        <td class="name" title="${esc(row.name || "")}">${esc(row.name) || '<span class="muted">—</span>'}</td>
         ${ids}
         <td class="idcell" style="${idStyle(row.max_id)}" title="Closest protein to the reference">${row.max_id === null ? "·" : fmt(row.max_id, 0)}</td>
-        <td><div class="badges">${badges(row)}</div></td>
+        <td class="idcell" style="${idStyle(row.best_interspecific)}" title="Highest identity to a protein from another species">${row.best_interspecific === null || row.best_interspecific === undefined ? "·" : fmt(row.best_interspecific, 0)}</td>
+        <td class="features" title="${esc(row.feature_note || "No domains, signal peptide, or transmembrane helix")}">${row.n_features ? fmt(row.n_features, 0) : "·"}</td>
         ${extra}
       </tr>${open ? detail(row) : ""}`;
     }).join("");
@@ -1601,7 +1860,7 @@ document.getElementById("stats").innerHTML = cards.map(([label, value, tip]) =>
 ).join("");
 const bits = [`Report date ${esc(DATA.generated)}.`];
 bits.push("Genes mined are the literature genes placed in an orthogroup. Species in the run are the proteomes included in this job. Proteomes downloaded counts remote NCBI or URL fetches, not a local file. Run time is from job start until this report.");
-bits.push("Each species column is the closest protein from that species to the reference, and Best %ID is the single closest protein in the family. Darker green is higher identity.");
+bits.push("Name is the gene symbol of the characterized gene. Each species column is the closest protein from that species to the reference. Best %ID is the single closest protein in the family, and Best interspecific %ID excludes the characterized species. Features counts InterPro domains, a signal peptide, and transmembrane helices. Darker green is higher identity.");
 if (DATA.species_tree) bits.push("The OrthoFinder species tree is drawn at the top of the table. Branch lengths are the species-tree distances.");
 else if (DATA.species_tree_status) bits.push("Species tree was not drawn. " + DATA.species_tree_status);
 bits.push("Open a family to see its identity heatmap. When OrthoFinder wrote a gene tree for that family, the heatmap follows the gene tree and the tree is drawn beside the matrix.");
@@ -1720,7 +1979,16 @@ def main() -> None:
         folding = read_tsv(str(af_dir / "og_priority.tsv"))
 
     species = species_from_wide(wide)
-    records = build_records(families, wide, ranking, folding, species)
+    signal_index = family_table.index_signalp(family_table.read_signalp_rows(args.signalp))
+    records = build_records(
+        families,
+        wide,
+        ranking,
+        folding,
+        species,
+        load_symbols(args.genes_of_interest),
+        signal_index,
+    )
     provenance = load_provenance(args.provenance)
     candidate_check = load_candidate_check(args.candidate_check)
     n_run, n_downloaded = species_run_counts(provenance, species)
@@ -1737,7 +2005,13 @@ def main() -> None:
                 matrices[og] = reorder_matrix(matrix, species_tree["order"])
         rank = {sid: i for i, sid in enumerate(species_tree["order"])}
         species.sort(key=lambda sp: (rank.get(sp["id"], len(rank)), sp["id"]))
-    gene_trees, gene_notes = load_gene_trees(args.gene_trees, matrices)
+    gene_trees, gene_notes = load_gene_trees(
+        args.gene_trees,
+        matrices,
+        args.resolved_gene_trees,
+        args.sequence_ids,
+    )
+    print(f"[curate_results] {len(gene_trees)} of {len(matrices)} identity matrices have an OrthoFinder gene tree")
     for og, gene_tree in gene_trees.items():
         matrices[og] = reorder_matrix_by_sequence(matrices[og], gene_tree["order"])
     for rec in records:

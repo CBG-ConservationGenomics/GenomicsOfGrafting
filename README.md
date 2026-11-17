@@ -63,7 +63,7 @@ Produce:
 - Set `--busco_download_path` when BUSCO should use the shared lineage cache
 - Confirm DeepTMHMM / BioLib on the server
 - Check CDS completeness for Sly, Nbe, Ath, and Cpe from the QC reports
-- AlphaFold: install LocalColabFold on the GPU box and tune `conf/gpu.config`
+- AlphaFold: on the GPU box, run `workflows/alphafold.nf`. It uses a local `colabfold_batch` or pulls the ColabFold image. Tune `conf/gpu.config` for the queue
 - Optional: ChimeraX/PyMOL scripts for structure differences
 
 ---
@@ -176,6 +176,7 @@ To read files that are already on the server, copy `conf/local_genomes.example.y
 - Pipeline errors if fewer than `--busco_min_species` (default 2) pass  
 - Output: `results/02b_busco/`
 - If `02b_busco/<species>/<species>.busco_metrics.tsv` and `busco_status.txt` are already present, BUSCO is not run again for that species. The saved pass/fail is reused, so change `--busco_min_complete` only with `--reuse_busco false`.
+- Later steps are skipped the same way when their published files are already in `--outdir`. OrthoFinder looks for `03_orthofinder/OrthoFinder/Results_*`. Selection looks for `05_selected_orthogroups/selected_orthogroups.tsv`. EggNOG, InterProScan, SignalP, and DeepTMHMM look for their tables under `04_annotation/`. Percent identity, the family tables, the evolutionary-patterns ranking, the AlphaFold handoff, and `11_curated/index.html` are reused when those files are present. A candidate CDS summary is reused only when its first line is `pass`, so a failed check is run again. `--reuse_outputs false` runs every step again. Delete one step's folder when its inputs have changed and that step should be repeated.
 
 ### 5. OrthoFinder
 
@@ -226,11 +227,12 @@ The report is `results/05_selected_orthogroups/candidate_cds_check.tsv`.
 | `mismatch` | Protein identity is below the threshold. This is still a mismatch when the annotation CDS is missing |
 | `missing_annotation_cds` / `missing_annotation_protein` | The resolved id is absent from the cleaned sequences |
 | `no_reference` | This candidate is absent from the characterized FASTA and from the downloaded CDS |
-| `unmatched_header` / `ambiguous_header` / `duplicate_header` | The FASTA record could not be tied to one candidate |
+| `unmatched_header` | This sequence is not in the gene list. It is recorded and does not stop the run |
+| `ambiguous_header` / `duplicate_header` | The FASTA record matches more than one protein, or the same candidate twice |
 | `bad_cds` | The characterized sequence is not a translatable CDS |
 | `unresolved` | The gene name was not found in the annotation |
 
-With `--candidate_cds_strict true` (the default), any of those except a bare `unresolved` name stops the run before functional annotation. `no_reference` also stops the run when `--candidate_cds_require_all true` (the default). Set `--candidate_cds_strict false` to write the report and continue.
+Two names for one locus, such as GH9B3 and CEL3 for `AT1G71380`, share that one CDS when both resolved to the same protein. With `--candidate_cds_strict true` (the default), a mismatch, a bad sequence, or a header that matches more than one protein stops the run before functional annotation. `no_reference` also stops the run when `--candidate_cds_require_all true` (the default). A sequence for a gene that was not requested does not. Set `--candidate_cds_strict false` to write the report and continue.
 
 Output: `results/05_selected_orthogroups/`
 
@@ -291,7 +293,7 @@ Analyses:
 | Lineage + pair traits | “Broad scion/rootstock,” reciprocity, phenotype-shift branches |
 | IQ-TREE `-asr` | AA changes; flag those on phenotype-shift branches |
 | Pair divergence + partial Mantel | Does protein divergence predict failure **beyond** species relatedness? |
-| HyPhy (BUSTED, aBSREL, MEME, RELAX) | Selection on codon MSAs (foreground = broad-grafting tips). `-profile conda` installs it from `conf/hyphy.yml` |
+| HyPhy (BUSTED, aBSREL, MEME, RELAX) | Selection on codon MSAs (foreground = broad-grafting tips). HyPhy is in `conf/environment.yml` |
 | PCOC / CSUBST | Convergence. The step pulls `carinerey/pcoc` and the CSUBST Biocontainer when those programs are not already on PATH |
 | Ranking | `graft_candidate_ranking.tsv` → feeds AlphaFold handoff priority |
 
@@ -312,7 +314,7 @@ See [`docs/alphafold_plan.md`](docs/alphafold_plan.md).
 
 ### 12. Curated report
 
-Written at the end of `main.nf` to `results/11_curated/`. Open `index.html` in a browser to search, sort, and expand each orthogroup. The OrthoFinder species tree is drawn at the top of the family table. Open a family to see its pairwise identity heatmap beside that family's OrthoFinder gene tree. The counts at the top are literature genes placed in an orthogroup, species included in the job, proteomes fetched from NCBI or a URL (a local file is not counted), and the time from job start until the report was written. `genomes.html` shows proteins and CDS per genome, a BUSCO composition bar, and a BUSCO heatmap. `protein_alignments.html` shows the OrthoFinder amino-acid alignment for each selected orthogroup. Checkboxes show or hide InterPro domains, SignalP signal peptides, DeepTMHMM transmembrane helices, and N-glycosylation sequons when those predictions exist. `codon_alignments.html` shows each CDS alignment projected onto that protein MSA, with the same checkboxes. `structures.html` opens AlphaFold models in Mol*. Choose the model files, or the superimposed PDBs plus the reference model, and color them by pLDDT, by those same domain tracks, or by amino-acid differences. The `tables/` folder holds copies of the family table, the wide % identity table, and, when those steps ran, the graft ranking, BUSCO summary, codon report, and AlphaFold queue.
+Written at the end of `main.nf` to `results/11_curated/`. Open `index.html` in a browser to search, sort, and expand each orthogroup. The OrthoFinder species tree is drawn at the top of the family table. The Name column is the gene symbol written with the characterized species. Best interspecific %ID is the closest protein from another species, and Features counts InterPro domains, a signal peptide, and transmembrane helices. Open a family to see its pairwise identity heatmap beside that family's OrthoFinder gene tree. The drawing uses the resolved gene tree when OrthoFinder wrote one (`Resolved_Gene_Trees`), and the tree in `Gene_Trees` otherwise. Rows follow that tree from top to bottom. The counts at the top are literature genes placed in an orthogroup, species included in the job, proteomes fetched from NCBI or a URL (a local file is not counted), and the time from job start until the report was written. `genomes.html` shows proteins and CDS per genome, a BUSCO composition bar, and a BUSCO heatmap. `protein_alignments.html` shows the OrthoFinder amino-acid alignment for each selected orthogroup. The candidate gene id is highlighted and listed first on that page and on the codon alignment. Checkboxes show or hide InterPro domains, SignalP signal peptides, DeepTMHMM transmembrane helices, and N-glycosylation sequons when those predictions exist. `codon_alignments.html` shows each CDS alignment projected onto that protein MSA, with the same checkboxes. `structures.html` opens AlphaFold models in Mol*. Choose the model files, or the superimposed PDBs plus the reference model, and color them by pLDDT, by those same domain tracks, or by amino-acid differences. The `tables/` folder holds copies of the family table, the wide % identity table, and, when those steps ran, the graft ranking, BUSCO summary, codon report, and AlphaFold queue.
 
 ---
 
@@ -331,7 +333,7 @@ export NXF_OPTS='-Xms1g -Xmx8g'
 screen -L nextflow run main.nf -profile hpc,conda --outdir test_out8
 ```
 
-`conf/server.config.example` supplies the gene list, `data/candidate_cds.example.fna`, the graft table, HyPhy, and the database paths. Copy `conf/local_genomes.example.yaml` to `conf/local_genomes.yaml` when the protein, CDS, and GFF files are already on the server. Resume the same folder with `-resume`:
+`conf/server.config.example` supplies the gene list, `data/candidate_cds.example.fna`, the graft table, HyPhy, and the database paths. Copy `conf/local_genomes.example.yaml` to `conf/local_genomes.yaml` when the protein, CDS, and GFF files are already on the server. A new run with the same `--outdir` skips steps that already published their files. `-resume` still continues a task that was killed before it could publish:
 
 ```bash
 screen -L nextflow run main.nf -profile hpc,conda --outdir test_out8 -resume
@@ -357,6 +359,16 @@ nextflow run workflows/alphafold.nf -profile gpu \
   --alphafold_inputs /data/handoff/alphafold_inputs \
   --outdir alphafold_results
 ```
+
+Run that from the pipeline checkout. A `colabfold_batch` on `PATH` is used as-is. Otherwise the task runs `ghcr.io/sokrypton/colabfold:1.6.0-cuda12` with Docker (`--gpus all`) or Singularity/Apptainer (`--nv`). AlphaFold weights are downloaded once into `colabfold_cache` next to the run; `--colabfold_cache` points that directory at a shared disk. The GPU driver needs to support CUDA 12.
+
+A GPU node that cannot open `https://ghcr.io` fails the pull with `connection refused`. Pull the image somewhere that can reach the registry, copy the file to the GPU server, and resume with `--colabfold_image` set to that `.sif`:
+
+```bash
+apptainer pull colabfold_1.6.0-cuda12.sif docker://ghcr.io/sokrypton/colabfold:1.6.0-cuda12
+```
+
+Folding also calls the ColabFold MSA server. `--af_msa_mode single_sequence` skips that search. Those models are less reliable than models built from an MSA.
 
 Then compare structures on CPU:
 
@@ -384,6 +396,7 @@ These defaults come from `nextflow.config`. `conf/server.config.example` is load
 | `--candidate_cds_strict` | `true` | Stop the run when the check fails |
 | `--species_yaml` | `conf/species.yaml` | Species / download config |
 | `--local_genomes` | `conf/local_genomes.yaml` when that file exists | Species ids and local protein, CDS, and GFF paths |
+| `--reuse_outputs` | `true` | Skip any step whose published files are already in `--outdir` |
 | `--reuse_downloads` | `true` | Skip download when that species is already in `01_raw_proteomes/` |
 | `--reuse_proteome_qc` | `true` | Skip protein QC when `02_clean_proteomes/` already has the cleaned FASTA and id map |
 | `--reuse_cds_qc` | `true` | Skip CDS QC when `02_clean_cds/` already has the QC report |
@@ -394,7 +407,7 @@ These defaults come from `nextflow.config`. `conf/server.config.example` is load
 | `--build_codon_alignments` | `true` | Build codon MSAs from CDS + protein MSAs |
 | `--run_evolutionary_patterns` | `false` | Selection, convergence, ancestral reconstruction, and divergence; runs before the AF handoff. `--run_graft_phenotype` is the older name |
 | `--graft_matrix` | `data/graft_outcomes_11-09-2026.tsv` | Rootstock, scion, and TRUE/FALSE success |
-| `--run_hyphy` | `false` | Selection tests (needs codon MSAs). `-profile conda` installs HyPhy from `conf/hyphy.yml` |
+| `--run_hyphy` | `false` | Selection tests (needs codon MSAs). HyPhy comes from the pipeline conda env |
 | `--run_asr` | `true` | IQ-TREE ancestral reconstruction |
 | `--run_convergence` | `true` | PCOC and CSUBST; images are pulled if the programs are not on PATH |
 | `--pcoc_image` | `carinerey/pcoc` | PCOC image used by the convergence step |
@@ -441,7 +454,7 @@ GraftingGeneFamilies/
 │   ├── species.yaml                 # Species, URLs, accessions, BUSCO lineage
 │   ├── local_genomes.example.yaml   # Copy to local_genomes.yaml for files on this machine
 │   ├── environment.yml              # Conda dependencies
-│   ├── hyphy.yml                    # HyPhy env for the selection step
+│   ├── hyphy.yml                    # Optional standalone HyPhy env; the pipeline uses environment.yml
 │   ├── server.config.example       # Database paths and run options, loaded by nextflow.config
 │   ├── base.config / hpc.config / gpu.config
 ├── modules/local/                   # Nextflow process modules
@@ -473,13 +486,13 @@ GraftingGeneFamilies/
 | Component | Notes |
 |-----------|--------|
 | Nextflow ≥ 23.04 | Installed on `curie` (25.10.3). The config loads `conf/server.config.example` directly so that version can parse it |
-| Conda env | `conf/environment.yml` (OrthoFinder, BUSCO, IQ-TREE, Biopython, …). HyPhy is installed for the selection step from `conf/hyphy.yml` when `-profile conda` is on |
+| Conda env | `conf/environment.yml` (OrthoFinder, BUSCO, IQ-TREE, HyPhy, Biopython, …). `-profile conda` uses conda, not mamba |
 | eggNOG DB | `--eggnog_data_dir` |
 | InterProScan | `--interproscan_dir` |
 | SignalP 6 | Licensed binary; `--signalp_bin` |
 | BUSCO lineages | Prefer shared `--busco_download_path` |
 | DeepTMHMM | BioLib or local install |
-| LocalColabFold | GPU server only |
+| ColabFold | GPU server. A host `colabfold_batch` is used when it is installed. Otherwise `workflows/alphafold.nf` pulls `ghcr.io/sokrypton/colabfold:1.6.0-cuda12` with Docker or Singularity/Apptainer and stores weights in `colabfold_cache` |
 | PCOC / CSUBST | Pulled during the convergence step (`carinerey/pcoc` and the CSUBST Biocontainer) when Docker or Singularity/Apptainer is available. The summary records a failed row if the pull cannot run |
 | USalign / TMalign | Optional TM-score in structure comparison |
 

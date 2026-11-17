@@ -4,8 +4,9 @@
 Flags substitutions on phenotype-shift branches when tip→species mapping allows.
 
 Expects IQ-TREE outputs from: iqtree -s aln -m MFP -asr
-  - *.state  (ancestral state file)
-  - *.treefile
+  - *.state  (ancestral state file; internal nodes are Node1, Node2, ...)
+  - *.treefile (the same nodes with /UFBoot appended when bootstrap was run)
+  - the alignment, for residues at the tips, which the .state file does not contain
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--state", required=True, help="IQ-TREE .state file")
     p.add_argument("--tree", required=True, help="IQ-TREE .treefile with node labels")
+    p.add_argument("--alignment", help="One-sequence-per-species FASTA used for IQ-TREE")
     p.add_argument("--orthogroup", required=True)
     p.add_argument("--shift-branches", required=True, help="phenotype_shift_branches.tsv")
     p.add_argument("--out-tsv", required=True)
@@ -45,18 +47,27 @@ def species_of(seq_id: str) -> str:
     return re.sub(r"\.(clean|faa|fasta)$", "", seq_id, flags=re.I)
 
 
+_NODE_LABEL = re.compile(r"^(Node\d+)")
+
+
+def ancestral_name(label: str | None) -> str:
+    """IQ-TREE names a node NodeN in the .state file, then appends /UFBoot on the tree."""
+    if not label:
+        return ""
+    match = _NODE_LABEL.match(label)
+    return match.group(1) if match else label
+
+
 def parse_state_file(path: Path) -> dict[str, dict[int, tuple[str, float]]]:
     """node -> {site(1-based): (aa, prob)}"""
     nodes: dict[str, dict[int, tuple[str, float]]] = {}
     with path.open() as fh:
         for line in fh:
-            if not line.strip() or line.startswith("#") or line.startswith("Node"):
-                # header may be: Node Site State p_A p_C ...
-                if line.startswith("Node"):
-                    continue
+            if not line.strip() or line.startswith("#"):
                 continue
             parts = line.split()
-            if len(parts) < 3:
+            # The header is "Node Site State ...". Data rows are Node1, Node2, ...
+            if len(parts) < 3 or parts[0] == "Node":
                 continue
             node, site_s, state = parts[0], parts[1], parts[2]
             try:
@@ -87,6 +98,44 @@ def parse_state_file(path: Path) -> dict[str, dict[int, tuple[str, float]]]:
     return nodes
 
 
+def load_alignment(path: str | None) -> dict[str, str]:
+    if not path:
+        return {}
+    sequences: dict[str, str] = {}
+    name = ""
+    chunks: list[str] = []
+    with open(path) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith(">"):
+                if name:
+                    sequences[name] = "".join(chunks)
+                name = line[1:].split()[0]
+                chunks = []
+            else:
+                chunks.append(line)
+    if name:
+        sequences[name] = "".join(chunks)
+    return sequences
+
+
+def sequence_states(seq: str) -> dict[int, tuple[str, float]]:
+    return {index: (aa, 1.0) for index, aa in enumerate(seq, start=1)}
+
+
+def states_for(name: str | None, states, alignment) -> dict[int, tuple[str, float]] | None:
+    if name and name in states:
+        return states[name]
+    key = ancestral_name(name)
+    if key and key in states:
+        return states[key]
+    if name and name in alignment:
+        return sequence_states(alignment[name])
+    return None
+
+
 def clade_tip_species(clade) -> set[str]:
     return {species_of(t.name) for t in clade.get_terminals() if t.name}
 
@@ -96,28 +145,20 @@ def main() -> None:
     shift_sets = load_shift_tipsets(args.shift_branches)
     tree = Phylo.read(args.tree, "newick")
     states = parse_state_file(Path(args.state))
+    alignment = load_alignment(args.alignment)
 
-    # Map internal clade (by tip set) to node name if IQ-TREE labeled nodes
-    # IQ-TREE -asr uses Node1.. in .state matching labels in treefile
-    node_by_tips: dict[frozenset[str], str] = {}
-    for clade in tree.find_clades():
-        if clade.name and not clade.is_terminal():
-            tips = frozenset(clade_tip_species(clade))
-            node_by_tips[tips] = clade.name
-        elif clade.is_terminal() and clade.name:
-            node_by_tips[frozenset([species_of(clade.name)])] = clade.name
-
-    # Parent→child contrasts along tree
+    # Parent→child contrasts along tree. The .state file names internal
+    # nodes Node1, Node2, ... IQ-TREE then appends /UFBoot on the treefile,
+    # and it does not write tip rows, so tip residues come from the alignment.
     rows = []
 
     def walk(node, parent):
         if parent is not None and parent.name and node.name:
-            p_states = states.get(parent.name) or states.get(str(parent.name))
-            c_states = states.get(node.name) or states.get(str(node.name))
-            # Also try NodeX labels from state keys if names differ
+            p_states = states_for(parent.name, states, alignment)
+            c_states = states_for(node.name, states, alignment)
             if p_states and c_states:
                 child_tips = clade_tip_species(node)
-                on_shift = "yes" if any(s == child_tips or s.issubset(child_tips) or child_tips.issubset(s) for s in shift_sets) else "no"
+                on_shift = "yes" if child_tips in shift_sets else "no"
                 sites = sorted(set(p_states) & set(c_states))
                 for site in sites:
                     paa, pprob = p_states[site]
@@ -129,8 +170,8 @@ def main() -> None:
                     rows.append(
                         {
                             "Orthogroup": args.orthogroup,
-                            "parent_node": parent.name,
-                            "child_node": node.name,
+                            "parent_node": ancestral_name(parent.name),
+                            "child_node": ancestral_name(node.name),
                             "child_tips": ",".join(sorted(child_tips)),
                             "site": site,
                             "parent_aa": paa,

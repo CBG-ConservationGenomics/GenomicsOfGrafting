@@ -34,21 +34,37 @@ process IQTREE_ASR {
     fi
 
     IQTREE_BIN=\$(command -v iqtree2 || command -v iqtree)
+    # Ultrafast bootstrap refuses fewer than 4 sequences. Ancestral
+    # reconstruction still runs for a family of 3.
+    BB=""
+    if [ "\$NSEQ" -ge 4 ]; then
+        BB="-bb 1000"
+    fi
+    set +e
     \$IQTREE_BIN \\
         -s ${og_id}.species.faa \\
         -m MFP \\
-        -bb 1000 \\
+        \$BB \\
         -asr \\
         -nt ${task.cpus} \\
         --prefix ${og_id} \\
         -redo
+    IQTREE_RC=\$?
+    set -e
+    if [ "\$IQTREE_RC" -ne 0 ]; then
+        echo "IQ-TREE exited \$IQTREE_RC for ${og_id} (\$NSEQ sequences). An empty ancestral table was written." >&2
+    fi
 
-    STATE=\$(ls ${og_id}.state 2>/dev/null || true)
+    if [ ! -e ${og_id}.state ]; then
+        touch ${og_id}.state
+    fi
+    STATE=${og_id}.state
     TREE=${og_id}.treefile
-    if [ -n "\$STATE" ] && [ -s "\$TREE" ]; then
+    if [ -s "\$STATE" ] && [ -s "\$TREE" ]; then
         parse_iqtree_asr.py \\
             --state "\$STATE" \\
             --tree "\$TREE" \\
+            --alignment ${og_id}.species.faa \\
             --orthogroup ${og_id} \\
             --shift-branches ${shift_branches} \\
             --out-tsv ${og_id}.asr_substitutions.tsv \\
@@ -56,6 +72,9 @@ process IQTREE_ASR {
     else
         echo -e "Orthogroup\\tparent_node\\tchild_node\\tchild_tips\\tsite\\tparent_aa\\tchild_aa\\tparent_prob\\tchild_prob\\ton_phenotype_shift_branch\\tsubstitution" \\
             > ${og_id}.asr_substitutions.tsv
+        if [ ! -s "${og_id}.treefile" ]; then
+            echo "(${og_id});" > ${og_id}.treefile
+        fi
     fi
 
     cat <<-END_VERSIONS > versions.yml

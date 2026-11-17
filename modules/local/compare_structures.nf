@@ -14,11 +14,17 @@ process COMPARE_STRUCTURES {
     path "versions.yml", emit: versions
 
     script:
+    // A workflow launched as workflows/compare_structures.nf has its project
+    // directory in workflows/, so the repository bin/ is not on PATH.
+    def py = file("${workflow.projectDir}/bin/compare_structures.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/compare_structures.py")
+    }
     def usalign = params.usalign_bin ? "--usalign-bin ${params.usalign_bin}" : "--usalign-bin ''"
     """
     set -euo pipefail
 
-    compare_structures.py \\
+    python3 ${py} \\
         --pairs ${pairs} \\
         --models-dir ${models_dir} \\
         --alignments-dir ${alignments_dir} \\

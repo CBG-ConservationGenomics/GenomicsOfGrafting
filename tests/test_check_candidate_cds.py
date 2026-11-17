@@ -227,7 +227,62 @@ class CheckCandidateCdsTest(unittest.TestCase):
         statuses = {item["status"] for item in rows}
         self.assertIn("unmatched_header", statuses)
         self.assertIn("bad_cds", statuses)
-        self.assertGreaterEqual(len(failures), 2)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("bad_cds", failures[0])
+
+    def test_two_names_for_one_locus_share_one_cds(self):
+        gh9 = row(
+            query_gene="At1g71380",
+            query_taxon="Arabidopsis thaliana GH9B3",
+            species_id="Ath",
+            original_id="NP_177294.1",
+            gene_key="AT1G71380",
+            new_id="Ath|Arabidopsis_thaliana|NP_177294.1",
+        )
+        cel3 = row(
+            query_gene="At1g71380",
+            query_taxon="Arabidopsis thaliana CEL3",
+            species_id="Ath",
+            original_id="NP_177294.1",
+            gene_key="AT1G71380",
+            new_id="Ath|Arabidopsis_thaliana|NP_177294.1",
+        )
+        rows, failures = check.run_check(
+            [gh9, cel3],
+            {gh9.new_id: "MKTF"},
+            {gh9.new_id: "ATGAAAACCTTC"},
+            [("AT1G71380", "Arabidopsis thaliana", "AT1G71380\tArabidopsis thaliana GH9B3", "ATGAAAACCTTC")],
+            98,
+            98,
+            True,
+        )
+        self.assertEqual([item["status"] for item in rows], ["match", "match"])
+        self.assertEqual(failures, [])
+
+    def test_a_sequence_for_an_unlisted_gene_does_not_fail(self):
+        candidate = row(
+            query_gene="AT4G35550",
+            query_taxon="Arabidopsis thaliana WOX13",
+            species_id="Ath",
+            original_id="NP_195280.1",
+            gene_key="AT4G35550",
+            new_id="Ath|Arabidopsis_thaliana|NP_195280.1",
+        )
+        rows, failures = check.run_check(
+            [candidate],
+            {candidate.new_id: "MKTF"},
+            {candidate.new_id: "ATGAAAACCTTC"},
+            [
+                ("AT4G35550", "Arabidopsis thaliana", "AT4G35550\tArabidopsis thaliana WOX13", "ATGAAAACCTTC"),
+                ("AT1G71930", "Arabidopsis thaliana", "AT1G71930\tArabidopsis thaliana VND7", "ATGGGGGGGGGG"),
+            ],
+            98,
+            98,
+            True,
+        )
+        self.assertEqual(rows[0]["status"], "match")
+        self.assertEqual(rows[1]["status"], "unmatched_header")
+        self.assertEqual(failures, [])
 
     def test_internal_stop_and_duplicate_header(self):
         candidate = row()

@@ -13,13 +13,17 @@ process COMPUTE_SURFACE_RSA {
     path "versions.yml", emit: versions
 
     script:
+    def py = file("${workflow.projectDir}/bin/compute_surface_rsa.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/compute_surface_rsa.py")
+    }
     """
     set -euo pipefail
 
     SUB=""
     [ -s "${substitutions}" ] && SUB="--substitutions ${substitutions}"
 
-    compute_surface_rsa.py \\
+    python3 ${py} \\
         --models-dir ${models_dir} \\
         --classifications ${classifications} \\
         \$SUB \\

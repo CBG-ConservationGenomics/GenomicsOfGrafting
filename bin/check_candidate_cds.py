@@ -62,12 +62,12 @@ FIELDS = [
 ]
 # A provided reference that cannot be confirmed stops a strict run.
 # no_reference is added by the caller when every resolved gene must have one.
+# unmatched_header is an extra sequence for a gene that was not requested.
 FAIL_STATUSES = {
     "cds_mismatch",
     "mismatch",
     "missing_annotation_protein",
     "missing_annotation_cds",
-    "unmatched_header",
     "ambiguous_header",
     "duplicate_header",
     "bad_cds",
@@ -652,11 +652,14 @@ def run_check(
                     query_taxon=taxon,
                     reference_header=header,
                     status="unmatched_header",
-                    detail="header does not match a gene name or locus id in the candidate list",
+                    detail="header is not in this gene list, so this sequence was not compared",
                 )
             )
             continue
-        if len(hits) > 1:
+        # GH9B3 and CEL3 are two names for AT1G71380. One CDS covers every
+        # row that resolved to that same protein. Different proteins stay ambiguous.
+        resolved_ids = {crosswalk[index].new_id for index in hits if crosswalk[index].resolved}
+        if len(hits) > 1 and len(resolved_ids) != 1:
             names = ", ".join(
                 f"{crosswalk[index].query_gene} ({crosswalk[index].query_taxon or crosswalk[index].species_id})"
                 for index in hits[:6]
@@ -671,23 +674,25 @@ def run_check(
                 )
             )
             continue
-        index = hits[0]
-        if index in used:
-            extras.append(
-                blank_row(
-                    query_gene=crosswalk[index].query_gene,
-                    query_taxon=crosswalk[index].query_taxon,
-                    species_id=crosswalk[index].species_id,
-                    new_id=crosswalk[index].new_id,
-                    original_id=crosswalk[index].original_id,
-                    reference_header=header,
-                    status="duplicate_header",
-                    detail=f"another characterized CDS already matched this candidate ({used[index]})",
+        for index in hits:
+            if len(hits) > 1 and not crosswalk[index].resolved:
+                continue
+            if index in used:
+                extras.append(
+                    blank_row(
+                        query_gene=crosswalk[index].query_gene,
+                        query_taxon=crosswalk[index].query_taxon,
+                        species_id=crosswalk[index].species_id,
+                        new_id=crosswalk[index].new_id,
+                        original_id=crosswalk[index].original_id,
+                        reference_header=header,
+                        status="duplicate_header",
+                        detail=f"another characterized CDS already matched this candidate ({used[index]})",
+                    )
                 )
-            )
-            continue
-        used[index] = header
-        assigned[index] = (header, seq, taxon)
+                continue
+            used[index] = header
+            assigned[index] = (header, seq, taxon)
 
     rows: list[dict[str, str]] = []
     for index, row in enumerate(crosswalk):

@@ -25,7 +25,7 @@ A run does not have to include every species in that file. `10_evolutionary_patt
 | **Divergence vs phenotype** | Mann–Whitney + partial Mantel (protein divergence \| species distance) | `divergence/divergence_vs_phenotype.tsv` |
 | **Ancestral reconstruction** | IQ-TREE `-asr`; AA changes on branches; flag phenotype-shift branches | `asr/<OG>/*.asr_substitutions.tsv` |
 | **Convergence** | PCOC on the protein alignment, CSUBST on the codon alignment. Images are pulled when the programs are not on PATH | `convergence/<OG>/` |
-| **Selection** | HyPhy BUSTED, aBSREL, MEME, RELAX on pipeline codon MSAs. `-profile conda` installs HyPhy from `conf/hyphy.yml` | `selection/<OG>/` |
+| **Selection** | HyPhy BUSTED, aBSREL, MEME, RELAX on pipeline codon MSAs. HyPhy is part of `conf/environment.yml` | `selection/<OG>/` |
 | **Rank candidates** | Priority score combining the above | `graft_candidate_ranking.tsv` |
 
 In `main.nf`, this ranking is produced **before** the AlphaFold handoff. High-scoring OGs get lower `fold_rank` in `08_alphafold_inputs/` (fold first). Trim the GPU queue with `--af_max_ogs` / `--af_min_priority_score`.
@@ -65,7 +65,7 @@ nextflow run workflows/graft_phenotype.nf -profile hpc,conda \
 
 Optional override with external codon MSAs: `--codon_alignments_dir path/to/codon_alns`.
 
-HyPhy is installed by `-profile conda` from `conf/hyphy.yml` the first time the selection step runs. PCOC and CSUBST are not in that environment. The convergence step runs a copy already on `PATH`, or pulls `carinerey/pcoc` and `quay.io/biocontainers/csubst:1.14.4--py311h04f3980_0` with Docker or Singularity/Apptainer. The compute node needs network access for that first pull. CSUBST reads the codon alignments in `05b_codon_alignments/`; PCOC reads the protein alignment. Each orthogroup still gets a row in `convergence/<OG>/*.convergence_summary.tsv` when an image cannot be pulled.
+HyPhy is installed with the rest of the pipeline from `conf/environment.yml`. The selection step does not build a second environment. PCOC and CSUBST are not in that environment. The convergence step runs a copy already on `PATH`, or pulls `carinerey/pcoc` and `quay.io/biocontainers/csubst:1.14.4--py311h04f3980_0` with Docker or Singularity/Apptainer. The compute node needs network access for that first pull. CSUBST reads the codon alignments in `05b_codon_alignments/`; PCOC reads the protein alignment. Each orthogroup still gets a row in `convergence/<OG>/*.convergence_summary.tsv` when an image cannot be pulled.
 
 ### From `main.nf`
 

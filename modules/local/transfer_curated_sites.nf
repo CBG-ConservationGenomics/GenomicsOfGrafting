@@ -12,13 +12,17 @@ process TRANSFER_CURATED_SITES {
     path "versions.yml", emit: versions
 
     script:
+    def py = file("${workflow.projectDir}/bin/transfer_curated_sites.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/transfer_curated_sites.py")
+    }
     """
     set -euo pipefail
 
     OG=""
     [ -s "${selected_ogs}" ] && OG="--selected-ogs ${selected_ogs}"
 
-    transfer_curated_sites.py \\
+    python3 ${py} \\
         --rules ${rules} \\
         --alignments-dir ${alignments_dir} \\
         \$OG \\

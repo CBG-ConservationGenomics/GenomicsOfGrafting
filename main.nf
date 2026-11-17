@@ -46,6 +46,7 @@ def helpMessage() {
       --candidate_cds         optional characterized CDS FASTA; confirms the annotation CDS and protein.
                               Candidates missing from that file are looked up in the downloaded genome CDS.
       --outdir                Output directory
+      --reuse_outputs         Skip a step whose published files are already in --outdir (default: true)
       --reuse_downloads       Skip download when 01_raw_proteomes already has that species (default: true)
       --reuse_proteome_qc     Skip protein QC when 02_clean_proteomes already has that species (default: true)
       --reuse_cds_qc          Skip CDS QC when 02_clean_cds already has that species (default: true)
@@ -190,7 +191,7 @@ def firstLine(path) {
 }
 
 def existingDownload(Map meta) {
-    if (!params.reuse_downloads) {
+    if (!params.reuse_outputs || !params.reuse_downloads) {
         return null
     }
     def dir = "${params.outdir}/01_raw_proteomes"
@@ -205,7 +206,7 @@ def existingDownload(Map meta) {
 }
 
 def existingBusco(Map meta) {
-    if (!params.reuse_busco) {
+    if (!params.reuse_outputs || !params.reuse_busco) {
         return null
     }
     def dir = "${params.outdir}/02b_busco/${meta.id}"
@@ -225,7 +226,7 @@ def existingBusco(Map meta) {
 }
 
 def existingProteomeQc(Map meta) {
-    if (!params.reuse_proteome_qc) {
+    if (!params.reuse_outputs || !params.reuse_proteome_qc) {
         return null
     }
     def dir = "${params.outdir}/02_clean_proteomes"
@@ -237,8 +238,135 @@ def existingProteomeQc(Map meta) {
     return [fasta, idMap]
 }
 
+def published(path) {
+    if (!params.reuse_outputs) {
+        return null
+    }
+    return nonempty(path)
+}
+
+def discard(channel) {
+    channel.subscribe { }
+}
+
+def existingOrthofinder() {
+    def root = new File(file("${params.outdir}/03_orthofinder/OrthoFinder").toString())
+    if (!params.reuse_outputs || !root.isDirectory()) {
+        return null
+    }
+    def found = null
+    for (child in (root.listFiles() ?: [])) {
+        if (!child.isDirectory() || !child.name.startsWith('Results_')) {
+            continue
+        }
+        def groups = nonempty("${child}/Orthogroups/Orthogroups.tsv")
+        def alignments = new File(child, "MultipleSequenceAlignments")
+        def tree = nonempty("${child}/Species_Tree/SpeciesTree_rooted.txt")
+        if (groups && alignments.isDirectory() && tree) {
+            found = child
+        }
+    }
+    if (!found) {
+        return null
+    }
+    def genes = new File(found, "Gene_Trees")
+    def resolved = new File(found, "Resolved_Gene_Trees")
+    def seqids = new File(found, "WorkingDirectory/SequenceIDs.txt")
+    return [
+        results   : file(found.toString()),
+        alignments: file(new File(found, "MultipleSequenceAlignments").toString()),
+        tree      : file(new File(found, "Species_Tree/SpeciesTree_rooted.txt").toString()),
+        genes     : genes.isDirectory() ? file(genes.toString()) : file("${projectDir}/assets/empty.tsv"),
+        resolved  : resolved.isDirectory() ? file(resolved.toString()) : file("${projectDir}/assets/empty.tsv"),
+        seqids    : seqids.isFile() && seqids.length() > 0 ? file(seqids.toString()) : file("${projectDir}/assets/empty.tsv"),
+    ]
+}
+
+def existingSelection() {
+    def dir = "${params.outdir}/05_selected_orthogroups"
+    def tsv = published("${dir}/selected_orthogroups.tsv")
+    def list = published("${dir}/selected_orthogroups.txt")
+    def crosswalk = published("${dir}/gene_id_crosswalk.tsv")
+    if (!tsv || !list || !crosswalk) {
+        return null
+    }
+    if (!firstLine(tsv).contains("Orthogroup") || !firstLine(crosswalk).contains("query_gene")) {
+        return null
+    }
+    return [tsv, list, crosswalk]
+}
+
+def existingCandidateCheck() {
+    def dir = "${params.outdir}/05_selected_orthogroups"
+    def summary = published("${dir}/candidate_cds_check.summary.txt")
+    def report = published("${dir}/candidate_cds_check.tsv")
+    if (!summary || !report || firstLine(summary).trim().toLowerCase() != 'pass') {
+        return null
+    }
+    return [summary, report]
+}
+
+def existingCodonAlignments() {
+    def dir = "${params.outdir}/05b_codon_alignments"
+    def report = published("${dir}/codon_alignment_report.tsv")
+    def alignments = new File(file("${dir}/codon_alignments").toString())
+    if (!report || !alignments.isDirectory()) {
+        return null
+    }
+    return [file(alignments.toString()), report]
+}
+
+def existingIdentity() {
+    def dir = "${params.outdir}/06_percent_identity"
+    def pairwise = published("${dir}/pairwise_percent_identity.tsv")
+    def summary = published("${dir}/summary_percent_identity.tsv")
+    def pairs = published("${dir}/identity_matrix_pairs.tsv")
+    def labels = published("${dir}/identity_matrix_labels.tsv")
+    def matrices = new File(file("${dir}/identity_matrices").toString())
+    if (!pairwise || !summary || !pairs || !labels || !matrices.isDirectory()) {
+        return null
+    }
+    return [pairwise, summary, pairs, labels, file(matrices.toString())]
+}
+
+def existingReport() {
+    def dir = "${params.outdir}/07_tables"
+    def table = published("${dir}/gene_families_of_interest.tsv")
+    def wide = published("${dir}/gene_families_pctid_by_species.tsv")
+    if (!table || !wide) {
+        return null
+    }
+    return [table, wide]
+}
+
+def existingHandoff() {
+    def dir = new File(file("${params.outdir}/08_alphafold_inputs/alphafold_inputs").toString())
+    def manifest = published("${dir}/manifest.tsv")
+    if (!params.reuse_outputs || !dir.isDirectory() || !manifest) {
+        return null
+    }
+    return file(dir.toString())
+}
+
+def existingCurated() {
+    def dir = "${params.outdir}/11_curated"
+    def pages = ["index.html", "genomes.html", "protein_alignments.html", "codon_alignments.html", "structures.html"]
+    if (!pages.every { published("${dir}/${it}") }) {
+        return null
+    }
+    def readme = nonempty("${dir}/README.txt")
+    if (!readme) {
+        return null
+    }
+    def about = new File(readme.toString()).getText("UTF-8")
+    if (!about.contains("feature switch keeps alignments")) {
+        return null
+    }
+    return file("${dir}/index.html")
+}
+
 def existingCdsQc(Map meta) {
-    if (!params.reuse_cds_qc) {
+    if (!params.reuse_outputs || !params.reuse_cds_qc) {
         return null
     }
     def dir = "${params.outdir}/02_clean_cds"
@@ -257,6 +385,9 @@ workflow {
     }
 
     log.info "Using conf/server.config.example for database paths and options"
+    if (params.reuse_outputs) {
+        log.info "A step whose files are already in ${params.outdir} is not run again. --reuse_outputs false runs every step."
+    }
 
     def species_list = loadSpecies(params.species_yaml)
     if (!species_list) {
@@ -486,90 +617,137 @@ workflow {
             .set { ch_id_maps }
     }
 
-    // OrthoFinder (MSA mode so alignments are available for %ID)
-    RUN_ORTHOFINDER(ch_proteomes)
-    // One file, read by the evolutionary-patterns step and by the curated report.
-    ch_species_tree = RUN_ORTHOFINDER.out.species_tree.first()
-    ch_gene_trees = RUN_ORTHOFINDER.out.gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
+    // OrthoFinder (MSA mode so alignments are available for %ID).
+    // A finished Results_* directory in 03_orthofinder is used as-is.
+    def orthofinderPrior = existingOrthofinder()
+    if (orthofinderPrior) {
+        log.info "Reusing OrthoFinder results: ${orthofinderPrior.results}"
+        ch_of_results = Channel.value(orthofinderPrior.results)
+        ch_of_alignments = Channel.value(orthofinderPrior.alignments)
+        ch_species_tree = Channel.value(orthofinderPrior.tree)
+        ch_gene_trees = Channel.value(orthofinderPrior.genes)
+        ch_resolved_trees = Channel.value(orthofinderPrior.resolved)
+        ch_sequence_ids = Channel.value(orthofinderPrior.seqids)
+    } else {
+        RUN_ORTHOFINDER(ch_proteomes)
+        ch_of_results = RUN_ORTHOFINDER.out.results.first()
+        ch_of_alignments = RUN_ORTHOFINDER.out.alignments.first()
+        ch_species_tree = RUN_ORTHOFINDER.out.species_tree.first()
+        ch_gene_trees = RUN_ORTHOFINDER.out.gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
+        ch_resolved_trees = RUN_ORTHOFINDER.out.resolved_gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
+        ch_sequence_ids = RUN_ORTHOFINDER.out.sequence_ids.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
+    }
 
     // Select orthogroups containing genes of interest
-    ch_goi = Channel.fromPath(params.genes_of_interest, checkIfExists: true)
-
+    ch_goi = Channel.fromPath(params.genes_of_interest, checkIfExists: true).first()
     ch_gffs = ch_gff_split.select.collect()
 
-    SELECT_ORTHOGROUPS(
-        RUN_ORTHOFINDER.out.results,
-        ch_goi,
-        ch_id_maps,
-        ch_gffs
-    )
+    def selectionPrior = existingSelection()
+    if (selectionPrior) {
+        log.info "Reusing selected orthogroups: ${selectionPrior[0]}"
+        ch_crosswalk = Channel.value(selectionPrior[2])
+        ch_sel_tsv_raw = Channel.value(selectionPrior[0])
+        ch_sel_list_raw = Channel.value(selectionPrior[1])
+        discard(ch_id_maps)
+        discard(ch_gffs)
+    } else {
+        SELECT_ORTHOGROUPS(
+            ch_of_results,
+            ch_goi,
+            ch_id_maps,
+            ch_gffs
+        )
+        ch_crosswalk = SELECT_ORTHOGROUPS.out.crosswalk.first()
+        ch_sel_tsv_raw = SELECT_ORTHOGROUPS.out.tsv.first()
+        ch_sel_list_raw = SELECT_ORTHOGROUPS.out.list.first()
+    }
 
     // Optional confirmation that the resolved annotation CDS and protein
     // are the characterized gene. Downstream steps wait on this when the
     // FASTA is set, and a strict failure stops the run before annotation.
     if (params.candidate_cds) {
-        ch_clean_proteins = ch_fasta_split.check
-            .collect()
-            .ifEmpty([])
-            .map { files -> files ?: [file("${projectDir}/assets/empty.tsv")] }
-        ch_clean_cds = ch_cds_split.check
-            .collect()
-            .ifEmpty([])
-            .map { files -> files ?: [file("${projectDir}/assets/empty.tsv")] }
+        def checkPrior = existingCandidateCheck()
+        if (checkPrior) {
+            log.info "Reusing candidate CDS check: ${checkPrior[1]}"
+            ch_candidate_report = Channel.value(checkPrior[1])
+            ch_sel_tsv = ch_sel_tsv_raw
+            ch_sel_list = ch_sel_list_raw
+            discard(ch_crosswalk)
+            discard(ch_fasta_split.check)
+            discard(ch_cds_split.check)
+            discard(ch_raw_cds_split.catalog)
+        } else {
+            ch_clean_proteins = ch_fasta_split.check
+                .collect()
+                .ifEmpty([])
+                .map { files -> files ?: [file("${projectDir}/assets/empty.tsv")] }
+            ch_clean_cds = ch_cds_split.check
+                .collect()
+                .ifEmpty([])
+                .map { files -> files ?: [file("${projectDir}/assets/empty.tsv")] }
 
-        ch_annotation_cds = ch_raw_cds_split.catalog
-            .collect()
-            .ifEmpty([])
-            .map { files -> files ?: [file("${projectDir}/assets/empty.tsv")] }
+            ch_annotation_cds = ch_raw_cds_split.catalog
+                .collect()
+                .ifEmpty([])
+                .map { files -> files ?: [file("${projectDir}/assets/empty.tsv")] }
 
-        CHECK_CANDIDATE_CDS(
-            SELECT_ORTHOGROUPS.out.crosswalk,
-            ch_clean_proteins,
-            ch_clean_cds,
-            Channel.fromPath(params.candidate_cds, checkIfExists: true),
-            ch_annotation_cds
-        )
+            CHECK_CANDIDATE_CDS(
+                ch_crosswalk,
+                ch_clean_proteins,
+                ch_clean_cds,
+                Channel.fromPath(params.candidate_cds, checkIfExists: true),
+                ch_annotation_cds
+            )
 
-        ch_candidate_report = CHECK_CANDIDATE_CDS.out.summary
-            .combine(CHECK_CANDIDATE_CDS.out.report)
-            .map { summary, report ->
-                def lines = summary.text.readLines()
-                def verdict = lines ? lines[0].trim() : "fail"
-                def detail = lines.drop(1).join(" ")
-                if (verdict == "fail" && params.candidate_cds_strict) {
-                    error "Candidate CDS check failed. ${detail} See ${params.outdir}/05_selected_orthogroups/candidate_cds_check.tsv"
+            ch_candidate_report = CHECK_CANDIDATE_CDS.out.summary
+                .combine(CHECK_CANDIDATE_CDS.out.report)
+                .map { summary, report ->
+                    def lines = summary.text.readLines()
+                    def verdict = lines ? lines[0].trim() : "fail"
+                    def detail = lines.drop(1).join(" ")
+                    if (verdict == "fail" && params.candidate_cds_strict) {
+                        error "Candidate CDS check failed. ${detail} See ${params.outdir}/05_selected_orthogroups/candidate_cds_check.tsv"
+                    }
+                    if (verdict == "fail") {
+                        log.warn "Candidate CDS check found mismatches. ${detail} See ${params.outdir}/05_selected_orthogroups/candidate_cds_check.tsv"
+                    } else {
+                        log.info "Candidate CDS check passed. ${detail}"
+                    }
+                    report
                 }
-                if (verdict == "fail") {
-                    log.warn "Candidate CDS check found mismatches. ${detail} See ${params.outdir}/05_selected_orthogroups/candidate_cds_check.tsv"
-                } else {
-                    log.info "Candidate CDS check passed. ${detail}"
-                }
-                report
-            }
-        ch_sel_tsv = SELECT_ORTHOGROUPS.out.tsv
-            .combine(ch_candidate_report)
-            .map { tsv, _report -> tsv }
-        ch_sel_list = SELECT_ORTHOGROUPS.out.list
-            .combine(ch_candidate_report)
-            .map { og_list, _report -> og_list }
+            // Downstream steps wait until the check has passed.
+            ch_sel_tsv = ch_sel_tsv_raw
+                .combine(ch_candidate_report)
+                .map { tsv, _report -> tsv }
+            ch_sel_list = ch_sel_list_raw
+                .combine(ch_candidate_report)
+                .map { og_list, _report -> og_list }
+        }
     } else {
         ch_candidate_report = Channel.fromPath("${projectDir}/assets/empty.tsv")
-        ch_sel_tsv = SELECT_ORTHOGROUPS.out.tsv
-        ch_sel_list = SELECT_ORTHOGROUPS.out.list
+        ch_sel_tsv = ch_sel_tsv_raw
+        ch_sel_list = ch_sel_list_raw
+        discard(ch_crosswalk)
         ch_fasta_split.check.subscribe { }
         ch_raw_cds_split.catalog.subscribe { }
     }
 
     // Protein-MSA-guided codon alignments (for HyPhy / selection)
-    if (params.build_codon_alignments) {
+    def codonPrior = params.build_codon_alignments ? existingCodonAlignments() : null
+    if (codonPrior) {
+        log.info "Reusing codon alignments: ${codonPrior[0]}"
+        ch_codon_dir = Channel.value(codonPrior[0])
+        ch_codon_report = Channel.value(codonPrior[1])
+        discard(ch_cds_split.codon)
+    } else if (params.build_codon_alignments) {
         BUILD_CODON_ALIGNMENTS(
             ch_sel_list,
-            RUN_ORTHOFINDER.out.alignments,
-            RUN_ORTHOFINDER.out.results,
+            ch_of_alignments,
+            ch_of_results,
             ch_cds_split.codon.collect()
         )
         ch_codon_dir = BUILD_CODON_ALIGNMENTS.out.dir.first()
-        ch_codon_report = BUILD_CODON_ALIGNMENTS.out.report
+        ch_codon_report = BUILD_CODON_ALIGNMENTS.out.report.first()
     } else if (params.codon_alignments_dir) {
         ch_codon_dir = Channel.fromPath(params.codon_alignments_dir, checkIfExists: true).first()
         ch_codon_report = Channel.fromPath("${projectDir}/assets/empty.tsv")
@@ -581,67 +759,112 @@ workflow {
     }
 
     // Extract only selected OG proteins for annotation
-    EXTRACT_SELECTED_PROTEINS(
-        ch_sel_tsv,
-        ch_proteomes
-    )
-
-    ch_ann_fasta = EXTRACT_SELECTED_PROTEINS.out.fasta
-
-    if (params.run_eggnog) {
-        ANNOTATE_EGGNOG(ch_ann_fasta)
-        ch_eggnog = ANNOTATE_EGGNOG.out.annotations
+    def proteinsPrior = published("${params.outdir}/05_selected_orthogroups/selected_og_proteins.faa")
+    if (proteinsPrior) {
+        log.info "Reusing selected proteins: ${proteinsPrior}"
+        ch_ann_fasta = Channel.value(proteinsPrior)
     } else {
-        ch_eggnog = Channel.fromPath("${projectDir}/assets/empty.tsv")
+        EXTRACT_SELECTED_PROTEINS(ch_sel_tsv, ch_proteomes)
+        ch_ann_fasta = EXTRACT_SELECTED_PROTEINS.out.fasta.first()
+    }
+    if (orthofinderPrior && proteinsPrior) {
+        discard(ch_proteomes)
     }
 
-    if (params.run_interproscan) {
+    def eggnogPrior = params.run_eggnog ? published("${params.outdir}/04_annotation/eggnog/eggnog.emapper.annotations") : null
+    def ipsPrior = params.run_interproscan ? published("${params.outdir}/04_annotation/interproscan/interproscan.tsv") : null
+    def signalpPrior = params.run_signalp ? published("${params.outdir}/04_annotation/signalp/signalp.tsv") : null
+    def tmPrior = params.run_deeptmhmm ? published("${params.outdir}/04_annotation/deeptmhmm/deeptmhmm.tsv") : null
+    def annotationRan = false
+    if (eggnogPrior) {
+        log.info "Reusing eggNOG annotations: ${eggnogPrior}"
+        ch_eggnog = Channel.value(eggnogPrior)
+    } else if (params.run_eggnog) {
+        ANNOTATE_EGGNOG(ch_ann_fasta)
+        ch_eggnog = ANNOTATE_EGGNOG.out.annotations.first()
+        annotationRan = true
+    } else {
+        ch_eggnog = Channel.value(file("${projectDir}/assets/empty.tsv"))
+    }
+    if (ipsPrior) {
+        log.info "Reusing InterProScan annotations: ${ipsPrior}"
+        ch_ips = Channel.value(ipsPrior)
+    } else if (params.run_interproscan) {
         ANNOTATE_INTERPROSCAN(ch_ann_fasta)
         ch_ips = ANNOTATE_INTERPROSCAN.out.tsv.first()
+        annotationRan = true
     } else {
-        ch_ips = Channel.fromPath("${projectDir}/assets/empty.tsv").first()
+        ch_ips = Channel.value(file("${projectDir}/assets/empty.tsv"))
     }
-
-    if (params.run_signalp) {
+    if (signalpPrior) {
+        log.info "Reusing SignalP annotations: ${signalpPrior}"
+        ch_signalp = Channel.value(signalpPrior)
+    } else if (params.run_signalp) {
         ANNOTATE_SIGNALP(ch_ann_fasta)
         ch_signalp = ANNOTATE_SIGNALP.out.tsv.first()
+        annotationRan = true
     } else {
-        ch_signalp = Channel.fromPath("${projectDir}/assets/empty.tsv").first()
+        ch_signalp = Channel.value(file("${projectDir}/assets/empty.tsv"))
     }
-
-    if (params.run_deeptmhmm) {
+    if (tmPrior) {
+        log.info "Reusing DeepTMHMM annotations: ${tmPrior}"
+        ch_tm = Channel.value(tmPrior)
+    } else if (params.run_deeptmhmm) {
         ANNOTATE_DEEPTMHMM(ch_ann_fasta)
         ch_tm = ANNOTATE_DEEPTMHMM.out.tsv.first()
+        annotationRan = true
     } else {
-        ch_tm = Channel.fromPath("${projectDir}/assets/empty.tsv").first()
+        ch_tm = Channel.value(file("${projectDir}/assets/empty.tsv"))
     }
 
-    CALC_PERCENT_IDENTITY(
-        ch_sel_list,
-        ch_sel_tsv,
-        RUN_ORTHOFINDER.out.alignments
-    )
+    def identityPrior = existingIdentity()
+    if (identityPrior) {
+        log.info "Reusing percent identity: ${identityPrior[1]}"
+        ch_id_pairwise = Channel.value(identityPrior[0])
+        ch_id_summary = Channel.value(identityPrior[1])
+        ch_id_pairs = Channel.value(identityPrior[2])
+        ch_id_labels = Channel.value(identityPrior[3])
+    } else {
+        CALC_PERCENT_IDENTITY(ch_sel_list, ch_sel_tsv, ch_of_alignments)
+        ch_id_pairwise = CALC_PERCENT_IDENTITY.out.pairwise.first()
+        ch_id_summary = CALC_PERCENT_IDENTITY.out.summary.first()
+        ch_id_pairs = CALC_PERCENT_IDENTITY.out.matrix_pairs.first()
+        ch_id_labels = CALC_PERCENT_IDENTITY.out.matrix_labels.first()
+    }
 
-    MAKE_REPORT(
-        ch_sel_tsv,
-        CALC_PERCENT_IDENTITY.out.summary,
-        CALC_PERCENT_IDENTITY.out.pairwise,
-        ch_eggnog,
-        ch_ips,
-        ch_signalp,
-        ch_tm
-    )
+    def reportPrior = existingReport()
+    if (reportPrior) {
+        log.info "Reusing family tables: ${reportPrior[0]}"
+        ch_report_table = Channel.value(reportPrior[0])
+        ch_report_wide = Channel.value(reportPrior[1])
+        discard(ch_eggnog)
+    } else {
+        MAKE_REPORT(
+            ch_sel_tsv,
+            ch_id_summary,
+            ch_id_pairwise,
+            ch_eggnog,
+            ch_ips,
+            ch_signalp,
+            ch_tm
+        )
+        ch_report_table = MAKE_REPORT.out.table.first()
+        ch_report_wide = MAKE_REPORT.out.wide.first()
+    }
 
     // Evolutionary patterns (selection, convergence, ASR, divergence)
     // BEFORE the AlphaFold handoff, so folding can follow that evidence.
-    ch_af_priority = Channel.fromPath("${projectDir}/assets/empty.tsv")
-
-    if (params.run_evolutionary_patterns || params.run_graft_phenotype) {
+    def runPatterns = params.run_evolutionary_patterns || params.run_graft_phenotype
+    def rankingPrior = runPatterns ? published("${params.outdir}/10_evolutionary_patterns/graft_candidate_ranking.tsv") : null
+    if (rankingPrior) {
+        log.info "Reusing evolutionary patterns: ${rankingPrior}"
+        ch_af_priority = Channel.value(rankingPrior)
+    } else if (runPatterns) {
         ch_og_alns = ch_sel_list
             .splitText()
             .map { it.trim() }
             .filter { it }
-            .combine(RUN_ORTHOFINDER.out.alignments)
+            .combine(ch_of_alignments)
             .map { og, alndir ->
                 def cand = ['.fa', '.faa', '.fasta', '.aln']
                     .collect { ext -> file("${alndir}/${og}${ext}") }
@@ -652,16 +875,15 @@ workflow {
 
         ch_codon = Channel.empty()
         if (params.run_hyphy) {
-            if (params.build_codon_alignments) {
-                ch_codon = BUILD_CODON_ALIGNMENTS.out.dir
+            if (params.build_codon_alignments || codonPrior) {
+                ch_codon = ch_codon_dir
                     .flatMap { dir ->
                         def list = file("${dir}/*.codon.fna")
-                        list instanceof List ? list : [list]
-                    }
-                    .filter { it && it.exists() }
-                    .map { f ->
-                        def og = f.name.replaceAll(/\.codon\.fna$/, '')
-                        tuple(og, f, file("${params.outdir}/10_evolutionary_patterns/asr/${og}/${og}.treefile"))
+                        def files = list instanceof List ? list : [list]
+                        files.findAll { it && it.exists() }.collect { f ->
+                            def og = f.name.replaceAll(/\.codon\.fna$/, '')
+                            tuple(og, f, file("${params.outdir}/10_evolutionary_patterns/asr/${og}/${og}.treefile"))
+                        }
                     }
             } else if (params.codon_alignments_dir) {
                 ch_codon = Channel
@@ -676,58 +898,121 @@ workflow {
             Channel.fromPath(params.graft_matrix, checkIfExists: true),
             ch_species_tree,
             ch_sel_list,
-            RUN_ORTHOFINDER.out.alignments,
+            ch_of_alignments,
             ch_og_alns,
             ch_codon,
             ch_codon_dir
         )
-        ch_af_priority = GRAFT_PHENOTYPE.out.ranking
+        ch_af_priority = GRAFT_PHENOTYPE.out.ranking.first()
+    } else {
+        ch_af_priority = Channel.value(file("${projectDir}/assets/empty.tsv"))
     }
 
-    // AlphaFold handoff last among CPU analysis steps — uses the evolutionary-patterns ranking when present.
-    // The curated HTML report is published after that, from the same tables.
-    if (params.prepare_alphafold) {
-        def ranks = ch_af_priority.multiMap { f ->
-            af: f
-            curated: f
-        }
+    def handoffPrior = params.prepare_alphafold ? existingHandoff() : null
+    if (handoffPrior) {
+        log.info "Reusing AlphaFold handoff: ${handoffPrior}"
+        ch_handoff = Channel.value(handoffPrior)
+        ch_rank_curated = ch_af_priority
+    } else if (params.prepare_alphafold) {
         PREPARE_ALPHAFOLD_INPUTS(
             ch_sel_tsv,
-            CALC_PERCENT_IDENTITY.out.summary,
-            CALC_PERCENT_IDENTITY.out.pairwise,
-            EXTRACT_SELECTED_PROTEINS.out.fasta,
-            ranks.af
+            ch_id_summary,
+            ch_id_pairwise,
+            ch_ann_fasta,
+            ch_af_priority
         )
-        ch_handoff = PREPARE_ALPHAFOLD_INPUTS.out.handoff
-        ch_rank_curated = ranks.curated
-    } else {
-        ch_handoff = Channel.fromPath("${projectDir}/assets/empty.tsv")
+        ch_handoff = PREPARE_ALPHAFOLD_INPUTS.out.handoff.first()
         ch_rank_curated = ch_af_priority
+    } else {
+        ch_handoff = Channel.value(file("${projectDir}/assets/empty.tsv"))
+        ch_rank_curated = ch_af_priority
+    }
+
+    // Channels left with no process are closed here. A value channel can be
+    // read by every step that still runs, so only a fully skipped input is closed.
+    def curatedPrior = existingCurated()
+    if (selectionPrior && !(params.build_codon_alignments && !codonPrior)) {
+        discard(ch_of_results)
+    }
+    def useAlignments = (params.build_codon_alignments && !codonPrior) || !identityPrior || (runPatterns && !rankingPrior) || !curatedPrior
+    if (!useAlignments) {
+        discard(ch_of_alignments)
+    }
+    def useLists = (params.build_codon_alignments && !codonPrior) || !identityPrior || (runPatterns && !rankingPrior)
+    if (!useLists) {
+        discard(ch_sel_list)
+    }
+    def useSelectedTsv = !proteinsPrior || !identityPrior || !reportPrior || (params.prepare_alphafold && !handoffPrior)
+    if (!useSelectedTsv) {
+        discard(ch_sel_tsv)
+    }
+    def useFasta = annotationRan || (params.prepare_alphafold && !handoffPrior)
+    if (!useFasta) {
+        discard(ch_ann_fasta)
+    }
+    if (reportPrior && handoffPrior) {
+        discard(ch_id_summary)
+        discard(ch_id_pairwise)
+    } else if (reportPrior && !params.prepare_alphafold) {
+        discard(ch_id_summary)
+        discard(ch_id_pairwise)
     }
 
     ch_provenance = ch_raw_provenance
         .map { _meta, prov -> prov }
         .collect()
 
-    CURATE_RESULTS(
-        MAKE_REPORT.out.table,
-        MAKE_REPORT.out.wide,
-        ch_rank_curated,
-        ch_handoff,
-        ch_provenance,
-        CALC_PERCENT_IDENTITY.out.matrix_pairs,
-        CALC_PERCENT_IDENTITY.out.matrix_labels,
-        ch_busco_summary,
-        ch_codon_report,
-        ch_codon_dir,
-        RUN_ORTHOFINDER.out.alignments,
-        ch_candidate_report,
-        ch_species_tree,
-        ch_gene_trees,
-        ch_ips,
-        ch_signalp,
-        ch_tm
-    )
+    if (curatedPrior) {
+        log.info "Reusing curated report: ${curatedPrior}"
+        discard(ch_report_table)
+        discard(ch_report_wide)
+        discard(ch_rank_curated)
+        discard(ch_handoff)
+        discard(ch_provenance)
+        discard(ch_id_pairs)
+        discard(ch_id_labels)
+        discard(ch_busco_summary)
+        discard(ch_codon_report)
+        if (!runPatterns || rankingPrior) {
+            discard(ch_codon_dir)
+        }
+        discard(ch_candidate_report)
+        if (!runPatterns || rankingPrior) {
+            discard(ch_species_tree)
+        }
+        discard(ch_gene_trees)
+        discard(ch_resolved_trees)
+        discard(ch_sequence_ids)
+        discard(ch_goi)
+        if (reportPrior) {
+            discard(ch_ips)
+            discard(ch_signalp)
+            discard(ch_tm)
+        }
+    } else {
+        CURATE_RESULTS(
+            ch_report_table,
+            ch_report_wide,
+            ch_rank_curated,
+            ch_handoff,
+            ch_provenance,
+            ch_id_pairs,
+            ch_id_labels,
+            ch_busco_summary,
+            ch_codon_report,
+            ch_codon_dir,
+            ch_of_alignments,
+            ch_candidate_report,
+            ch_species_tree,
+            ch_gene_trees,
+            ch_resolved_trees,
+            ch_sequence_ids,
+            ch_goi,
+            ch_ips,
+            ch_signalp,
+            ch_tm
+        )
+    }
 }
 
 workflow.onComplete {
