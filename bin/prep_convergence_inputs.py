@@ -34,9 +34,9 @@ def read_names(path: Path) -> list[str]:
 
 
 def _species_key(name: str) -> str:
-    name = name.strip().strip("'\"")
-    name = name.split("|", 1)[0]
-    return name.replace(".", "_")
+    from species_ids import canonical_species
+
+    return canonical_species(name)
 
 
 def same_species(foreground: str, tip: str) -> bool:
@@ -81,6 +81,21 @@ def _write_status(path: Path, rows: dict[str, str]) -> None:
     path.write_text("".join(f"{key}\t{value}\n" for key, value in rows.items()))
 
 
+def drop_internal_labels(tree) -> None:
+    """Leave only tip names and branch lengths.
+
+    IQ-TREE labels ancestral nodes ``Node1``, ``Node2``, and appends
+    ``/UFBoot`` when a bootstrap was run (``Node1/88.5:0.4``). PCOC loads
+    the tree with ete3's default reader, which accepts a numeric support
+    value in that position and rejects a name.
+    """
+    for clade in tree.find_clades():
+        if clade.is_terminal():
+            continue
+        clade.name = None
+        clade.confidence = None
+
+
 def root_and_prune(tree_path: Path, keep: list[str], out_path: Path) -> list[str]:
     from Bio import Phylo
 
@@ -95,6 +110,7 @@ def root_and_prune(tree_path: Path, keep: list[str], out_path: Path) -> list[str
     tips = [tip.name for tip in tree.get_terminals() if tip.name]
     if tree.count_terminals() >= 3:
         tree.root_at_midpoint()
+    drop_internal_labels(tree)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     Phylo.write(tree, out_path, "newick")
     return tips

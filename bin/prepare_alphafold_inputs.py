@@ -23,6 +23,8 @@ from pathlib import Path
 
 from Bio import SeqIO
 
+from species_ids import canonical_species
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
@@ -37,7 +39,7 @@ def parse_args() -> argparse.Namespace:
         "--mode",
         choices=["goi_plus_orthologs", "goi_only", "all_members"],
         default="goi_plus_orthologs",
-        help="Which proteins to stage for folding",
+        help="goi_plus_orthologs folds the characterized protein and its closest ortholog in each other species",
     )
     p.add_argument(
         "--priority-ranking",
@@ -61,6 +63,69 @@ def parse_args() -> argparse.Namespace:
 
 def safe_name(seq_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", seq_id)
+
+
+def id_keys(seq_id: str) -> set[str]:
+    """Exact ID, '|' rewritten as '_', and the accession after the last pipe."""
+    keys = {seq_id, seq_id.replace("|", "_")}
+    if "|" in seq_id:
+        tail = seq_id.rsplit("|", 1)[-1]
+        if tail:
+            keys.add(tail)
+    return keys
+
+
+def index_sequences(records) -> dict:
+    indexed: dict = {}
+    for rec in records:
+        for key in id_keys(rec.id):
+            indexed.setdefault(key, rec)
+    return indexed
+
+
+def find_sequence(indexed: dict, seq_id: str):
+    if not seq_id:
+        return None
+    for key in id_keys(seq_id):
+        rec = indexed.get(key)
+        if rec is not None:
+            return rec
+    return None
+
+
+def species_key(seq_id: str) -> str:
+    return canonical_species(seq_id) if seq_id else ""
+
+
+def choose_reference_and_orthologs(
+    reference_id: str,
+    matched: list[str],
+    best_by_species: dict[str, tuple[float, str]],
+    max_models: int,
+) -> list[tuple[str, str, str]]:
+    """Fold the characterized protein and the closest protein in each other species.
+
+    Extra paralogs of the characterized species are left out, so they cannot
+    fill the model limit before tomato, tobacco, or squash is staged.
+    """
+    characterized = reference_id or (matched[0] if matched else "")
+    chosen: list[tuple[str, str, str]] = []
+    if characterized:
+        chosen.append((characterized, "goi_or_reference", ""))
+    ref_species = species_key(characterized)
+    orthologs = []
+    for species, (pct, seq_id) in best_by_species.items():
+        if not seq_id or seq_id == characterized:
+            continue
+        if ref_species and species == ref_species:
+            continue
+        orthologs.append((species, pct, seq_id))
+    orthologs.sort(key=lambda item: -item[1])
+    for species, pct, seq_id in orthologs:
+        chosen.append((seq_id, "ortholog", f"best_{species};pct_id={pct:.2f}"))
+    if max_models > 0:
+        return chosen[:max_models]
+    return chosen
 
 
 def load_priority(path: str | None) -> dict[str, dict]:
@@ -101,7 +166,8 @@ def main() -> None:
     seq_dir = out / "sequences"
     seq_dir.mkdir(parents=True, exist_ok=True)
 
-    seqs = {r.id: r for r in SeqIO.parse(args.proteins_fasta, "fasta")}
+    with open(args.proteins_fasta) as handle:
+        seqs = index_sequences(SeqIO.parse(handle, "fasta"))
 
     id_summary = {}
     with open(args.identity_summary) as fh:
@@ -166,6 +232,8 @@ def main() -> None:
 
     manifest_rows = []
     pair_rows = []
+    ogs_with_sequence: list[str] = []
+    missing_by_og: dict[str, list[str]] = {}
 
     for fold_rank, (score, row, pri) in enumerate(scored, 1):
         og = row["Orthogroup"]
@@ -183,25 +251,15 @@ def main() -> None:
             for m in matched:
                 chosen.append((m, "goi", ""))
         else:
-            refs = matched[:]
-            if ref and ref not in refs:
-                refs.insert(0, ref)
-            for m in refs:
-                chosen.append((m, "goi_or_reference", ""))
-            orths = []
-            for sp, (pct, tid) in best_by_og_sp.get(og, {}).items():
-                if tid in {c[0] for c in chosen}:
-                    continue
-                orths.append((sp, pct, tid))
-            # Divergence candidates: fold more divergent partners first (structure diffs)
-            if pri.get("divergence_candidate") == "yes":
-                orths.sort(key=lambda x: x[1])
-            else:
-                orths.sort(key=lambda x: -x[1])
-            for sp, pct, tid in orths:
-                chosen.append((tid, "ortholog", f"best_{sp};pct_id={pct:.2f}"))
+            chosen = choose_reference_and_orthologs(
+                ref,
+                matched,
+                best_by_og_sp.get(og, {}),
+                args.max_models_per_og,
+            )
 
-        chosen = chosen[: args.max_models_per_og]
+        if args.mode != "goi_plus_orthologs":
+            chosen = chosen[: args.max_models_per_og]
 
         priority_note = ""
         if used_priority:
@@ -217,9 +275,12 @@ def main() -> None:
             priority_note = ";".join(bits)
 
         for seq_id, role, note in chosen:
-            rec = seqs.get(seq_id)
+            rec = find_sequence(seqs, seq_id)
             if rec is None:
+                missing_by_og.setdefault(og, []).append(seq_id)
                 continue
+            if og not in ogs_with_sequence:
+                ogs_with_sequence.append(og)
             fname = f"{og}__{safe_name(seq_id)}.fasta"
             SeqIO.write(rec, seq_dir / fname, "fasta")
             combined_note = ";".join(x for x in (note, priority_note) if x)
@@ -250,7 +311,7 @@ def main() -> None:
                         "priority_score": pri.get("priority_score", "") if used_priority else "",
                         "reference_id": ref,
                         "ortholog_id": seq_id,
-                        "ortholog_species_id": seq_id.split("|")[0] if "|" in seq_id else "",
+                        "ortholog_species_id": species_key(seq_id),
                         "note": combined_note,
                         "reference_fasta": f"sequences/{og}__{safe_name(ref)}.fasta",
                         "ortholog_fasta": f"sequences/{fname}",
@@ -318,6 +379,9 @@ Prepared by GraftingGeneFamilies (CPU pipeline) AFTER graft-phenotype
 ranking when available (ASR shift-branch hits, divergence-beyond-relatedness,
 HyPhy selection, convergence).
 
+In goi_plus_orthologs mode each family stages the characterized protein
+and its closest ortholog in each other species.
+
 Copy this directory to your GPU server, then run:
 
   nextflow run workflows/alphafold.nf -profile gpu \\
@@ -343,15 +407,30 @@ Filters used
   priority_ranking     = {"yes" if used_priority else "no (all selected OGs)"}
   min_priority_score   = {args.min_priority_score}
   max_ogs              = {args.max_ogs or "none"}
-  n_ogs staged         = {len(og_pri_rows)}
-  n_models staged      = {len(manifest_rows)}
-  n_pairs              = {len(pair_rows)}
+  n_ogs in selection    = {len(og_pri_rows)}
+  n_ogs with a sequence = {len(ogs_with_sequence)}
+  n_models staged       = {len(manifest_rows)}
+  n_pairs               = {len(pair_rows)}
 """
     )
+    if missing_by_og:
+        examples = ", ".join(
+            f"{og} ({ids[0]})" for og, ids in list(missing_by_og.items())[:8]
+        )
+        print(
+            f"[prepare_alphafold_inputs] WARNING: {len(missing_by_og)} orthogroups "
+            f"have no sequence in the protein FASTA, for example: {examples}"
+        )
+        print(
+            "[prepare_alphafold_inputs] Those families are listed in og_priority.tsv. "
+            "No file was written for them because selected_og_proteins.faa does not "
+            "contain their protein IDs. Rebuild that FASTA from the current "
+            "selected_orthogroups.tsv and run this step again."
+        )
 
     print(
         f"[prepare_alphafold_inputs] staged {len(manifest_rows)} sequences "
-        f"({len(og_pri_rows)} OGs), {len(pair_rows)} pairs; "
+        f"({len(ogs_with_sequence)} of {len(og_pri_rows)} OGs), {len(pair_rows)} pairs; "
         f"priority={'on' if used_priority else 'off'} → {out}"
     )
 

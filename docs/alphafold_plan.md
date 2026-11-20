@@ -24,7 +24,7 @@ Writes `results/08_alphafold_inputs/alphafold_inputs/`:
 
 | File | Purpose |
 |------|---------|
-| `sequences/*.fasta` | One protein per model |
+| `sequences/*.fasta` | The characterized protein and its closest ortholog in each other species |
 | `manifest.tsv` | What to fold (sorted by `fold_rank`) |
 | `og_priority.tsv` | OG-level phenotype scores used for ranking |
 | `pairs.tsv` | Reference ↔ ortholog pairs for comparison |
@@ -79,7 +79,7 @@ bin/compare_structures.py \
 3. Uses the OrthoFinder MSA to define residue correspondence
 4. Lists amino-acid substitutions with structure residue numbers + pLDDT (from B-factors)
 5. Superposes CA atoms (Biopython) → `ca_rmsd` and optional `superimposed/*.pdb`
-6. If `USalign` or `TMalign` is on PATH, records TM-scores
+6. Records TM-scores with `USalign` from `conf/environment.yml`. If that binary is missing, a TM-score is calculated from the fitted alpha-carbon atoms
 
 ### Outputs (`results/09_structure_comparison/`)
 
@@ -88,6 +88,8 @@ bin/compare_structures.py \
 | `structure_comparison_summary.tsv` | Per-pair RMSD, n substitutions, TM-score |
 | `substitutions.tsv` | Each AA change with MSA column, resnums, pLDDT, `low_confidence` flag |
 | `superimposed/` | Ortholog PDBs fitted onto the reference |
+| `../11_curated/superimposed/` | Copy of `superimposed/`, plus the comparison tables, so `11_curated` can be shared on its own |
+| `../11_curated/structures/` | Those fitted PDBs, the reference models, and `substitutions.tsv` for the viewer |
 
 ### Params
 

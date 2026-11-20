@@ -22,6 +22,7 @@ process PREPARE_ALPHAFOLD_INPUTS {
         PRI="--priority-ranking ${priority_ranking}"
     fi
 
+    # Stage the characterized protein and its closest ortholog in each other species.
     prepare_alphafold_inputs.py \\
         --selected-ogs ${selected_ogs} \\
         --identity-summary ${identity_summary} \\

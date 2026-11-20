@@ -288,12 +288,48 @@ def nav(active: str) -> str:
         ("proteins", "protein_alignments.html", "Protein alignments"),
         ("codons", "codon_alignments.html", "Codon alignments"),
         ("structures", "structures.html", "Structures"),
+        ("comparisons", "structure_comparisons.html", "Comparisons"),
+        ("candidates", "candidates.html", "Candidates"),
     ]
     parts = []
     for key, href, label in items:
         current = ' aria-current="page"' if key == active else ""
         parts.append(f'<a href="{href}"{current}>{label}</a>')
     return "".join(parts)
+
+
+_REPORT_NAV = (
+    ("structure_comparisons.html", "Comparisons"),
+    ("candidates.html", "Candidates"),
+)
+
+
+def ensure_report_nav(html: str) -> str:
+    """Add Comparisons and Candidates to a report nav that was written earlier."""
+    match = re.search(r'<nav class="nav"[^>]*>.*?</nav>', html, flags=re.DOTALL)
+    if not match:
+        return html
+    block = match.group(0)
+    missing = [(href, label) for href, label in _REPORT_NAV if f'href="{href}"' not in block]
+    if not missing:
+        return html
+    if "\n" in block:
+        extra = "".join(f'\n      <a href="{href}">{label}</a>' for href, label in missing)
+        updated = block.replace("</nav>", f"{extra}\n    </nav>", 1)
+    else:
+        extra = "".join(f'<a href="{href}">{label}</a>' for href, label in missing)
+        updated = block.replace("</nav>", f"{extra}</nav>", 1)
+    return html[: match.start()] + updated + html[match.end() :]
+
+
+def refresh_report_nav(directory: Path) -> None:
+    if not directory.is_dir():
+        return
+    for path in sorted(directory.glob("*.html")):
+        text = path.read_text(errors="replace")
+        updated = ensure_report_nav(text)
+        if updated != text:
+            path.write_text(updated)
 
 
 def page(title: str, heading: str, lede: str, active: str, body: str, footer: str) -> str:
@@ -598,9 +634,15 @@ def sequence_row(name: str, body: str, candidate: bool, gene: str) -> str:
 
 
 def short_label(seq_id: str) -> str:
+    from species_ids import canonical_species
+
     if "|" in seq_id:
         parts = seq_id.split("|")
-        return f"{parts[0]} {parts[-1]}"
+        species = canonical_species(parts[0]) or parts[0]
+        return f"{species} {parts[-1]}"
+    species = canonical_species(seq_id)
+    if species and species != seq_id:
+        return species
     match = re.match(r"^([A-Za-z0-9]+)_([A-Z][a-z]+)_([a-z]+)_(.+)$", seq_id)
     if match:
         return f"{match.group(1)} {match.group(4)}"
@@ -1536,20 +1578,85 @@ def orthogroup_titles(families_path: str) -> dict[str, str]:
     return titles
 
 
+def _gap_identity(seq_a: str, seq_b: str) -> float:
+    """Identity over columns where neither sequence is a gap."""
+    matches = 0
+    compared = 0
+    for left, right in zip(seq_a, seq_b):
+        if left == "-" or right == "-":
+            continue
+        compared += 1
+        if left.upper() == right.upper():
+            matches += 1
+    if compared == 0:
+        return -1.0
+    return 100.0 * matches / compared
+
+
+def viewer_sequence_ids(
+    records: list[tuple[str, str]],
+    info: dict,
+    seq_ids: dict[str, str],
+) -> list[str]:
+    """Characterized protein, plus its closest sequence in each other species."""
+    from species_ids import canonical_species
+
+    if not records:
+        return []
+    characterized = ""
+    for name, _seq in records:
+        if _is_characterized(name, info, seq_ids):
+            characterized = name
+            break
+    if not characterized:
+        characterized = records[0][0]
+    by_name = dict(records)
+    home = canonical_species(characterized)
+    best: dict[str, tuple[float, str]] = {}
+    for name, seq in records:
+        if name == characterized:
+            continue
+        species = canonical_species(name)
+        if not species or species == home:
+            continue
+        score = _gap_identity(by_name[characterized], seq)
+        current = best.get(species)
+        if current is None or score > current[0]:
+            best[species] = (score, name)
+    return [characterized, *[best[species][1] for species in sorted(best)]]
+
+
+def _is_characterized(name: str, info: dict, seq_ids: dict[str, str]) -> bool:
+    reference = (info.get("reference") or "").strip()
+    if not reference:
+        return False
+    names = [name]
+    translated = seq_ids.get(name)
+    if translated:
+        names.append(translated)
+    return any(same_sequence(seq_name, reference) for seq_name in names)
+
+
 def structure_catalog(
     ogs: list[str],
     align_dir: Path | None,
     domain_index: dict[str, list[Domain]],
     seq_ids: dict[str, str],
     titles: dict[str, str],
+    candidates: dict | None = None,
 ) -> dict:
     """Orthogroups, members, and domain ranges for the Mol* page."""
     families = []
     for og in ogs:
         path = find_protein_alignment(align_dir, og)
+        info = (candidates or {}).get(og) or {}
         members = []
         if path is not None:
-            for name, seq in read_fasta(path, nucleotide=False):
+            records = read_fasta(path, nucleotide=False)
+            kept = set(viewer_sequence_ids(records, info, seq_ids))
+            for name, seq in records:
+                if name not in kept:
+                    continue
                 domains = []
                 for domain in domains_for(name, domain_index, seq_ids):
                     domains.append(
@@ -1562,14 +1669,18 @@ def structure_catalog(
                             "color": domain_color(domain.accession),
                         }
                     )
+                _hit, gene = candidate_mark(name, info, seq_ids)
                 members.append(
                     {
                         "id": name,
                         "label": short_label(name),
+                        "gene": gene,
+                        "characterized": _is_characterized(name, info, seq_ids),
                         "length": len(seq.replace("-", "").replace(".", "")),
                         "domains": domains,
                     }
                 )
+        members.sort(key=lambda member: (not member["characterized"], member["label"]))
         families.append({"og": og, "title": titles.get(og, ""), "members": members})
     return {
         "families": families,
@@ -1586,6 +1697,7 @@ _VIEWER_SCRIPT = r"""
   #molstar { position: relative; height: 72vh; min-height: 520px; background: white; border-radius: 12px; overflow: hidden; }
   .plddt i { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 2px; margin-right: 0.25rem; vertical-align: -1px; }
   .member-list { max-height: 16rem; overflow: auto; margin: 0.4rem 0 0.8rem; }
+  .viewer-controls label.missing { color: #8a8175; }
   @media (max-width: 800px) { .viewer-layout { grid-template-columns: 1fr; } }
 </style>
 <section class="panel">
@@ -1594,9 +1706,11 @@ _VIEWER_SCRIPT = r"""
       <label>Orthogroup
         <select id="og"></select>
       </label>
+      <p class="note" id="member-note">The characterized protein and its closest match in each other species. Check a species to show that model.</p>
       <div class="member-list" id="members"></div>
       <label>Color
         <select id="color-mode">
+          <option value="species" selected>Species</option>
           <option value="plddt">pLDDT confidence</option>
           <option value="domains">Functional domains</option>
           <option value="differences">Amino-acid differences</option>
@@ -1612,7 +1726,7 @@ _VIEWER_SCRIPT = r"""
       <label>Differences table
         <input id="subs-file" type="file" accept=".tsv,.txt">
       </label>
-      <p class="note" id="structure-status">Choose the AlphaFold or superimposed PDB files for this orthogroup.</p>
+      <p class="note" id="structure-status">Choose the structures folder next to this page, or any AlphaFold PDBs for this orthogroup.</p>
     </div>
     <div>
       <div id="molstar"></div>
@@ -1678,44 +1792,77 @@ function runsOf(scores) {
   }
   return runs;
 }
-function matchScore(fileName, member) {
-  const lower = fileName.toLowerCase();
-  const safeId = safeName(member.id).toLowerCase();
-  const tail = safeName(member.id.split("|").pop()).toLowerCase();
-  let score = 0;
-  if (safeId && lower.includes(safeId)) score = 5;
-  else if (tail.length >= 4 && lower.includes(tail)) score = 3;
-  if (!score) return 0;
-  const on = lower.indexOf("__on__");
-  if (on >= 0) {
-    const before = lower.slice(0, on);
-    if (before.includes(safeId) || (tail.length >= 4 && before.includes(tail))) score += 2;
-    else score -= 2;
+function fileLabel(file) {
+  return String((file && (file.webkitRelativePath || file.name)) || "");
+}
+function containsToken(haystack, token) {
+  if (!token) return false;
+  const text = String(haystack || "").toLowerCase();
+  const needle = String(token).toLowerCase();
+  let from = 0;
+  while (from <= text.length) {
+    const at = text.indexOf(needle, from);
+    if (at < 0) return false;
+    const next = text.charAt(at + needle.length);
+    if (!next || !/[a-z0-9]/i.test(next)) return true;
+    from = at + 1;
   }
-  return score;
+  return false;
+}
+function matchTokens(member) {
+  const id = String(member.id || "");
+  const tokens = [];
+  const safe = safeName(id);
+  if (safe) tokens.push(safe);
+  const parts = id.split("|");
+  if (parts.length >= 2) {
+    const species = parts[0];
+    const rest = safeName(parts.slice(1).join("|"));
+    tokens.push(safeName(species + "_clean_" + species + "_" + rest));
+    const tail = parts[parts.length - 1];
+    if (tail && tail.length >= 6) tokens.push(safeName(tail));
+  }
+  return tokens;
+}
+function matchScore(fileName, member) {
+  const lower = String(fileName || "").toLowerCase();
+  const on = lower.indexOf("__on__");
+  const region = on >= 0 ? lower.slice(0, on) : lower;
+  let best = 0;
+  for (const token of matchTokens(member)) {
+    if (token.length < 4 || !containsToken(region, token)) continue;
+    if (token.length > best) best = token.length;
+  }
+  return best;
+}
+function fileQuality(file) {
+  const name = fileLabel(file).toLowerCase();
+  const match = name.match(/rank[_-]?0*(\d+)/);
+  const rank = match ? parseInt(match[1], 10) : 1;
+  const relaxed = name.includes("unrelaxed") ? 1 : 0;
+  return rank * 10 + relaxed;
 }
 function assignFiles(chosen, members) {
-  const pairs = [];
+  const pending = [];
   for (const member of members) {
-    let best = null;
-    let bestScore = 0;
     for (const file of chosen) {
-      const score = matchScore(file.name, member);
-      if (score > bestScore) {
-        best = file;
-        bestScore = score;
-      }
+      const score = matchScore(fileLabel(file), member);
+      if (!score) continue;
+      pending.push({ member, file, score, quality: fileQuality(file) });
     }
-    if (best && bestScore >= 3) pairs.push({ member, file: best, score: bestScore });
   }
-  const kept = [];
-  const claimed = new Map();
-  for (const pair of pairs.sort((a, b) => b.score - a.score)) {
-    if (claimed.has(pair.file)) continue;
-    claimed.set(pair.file, pair.member.id);
-    kept.push(pair);
+  pending.sort((a, b) => b.score - a.score || a.quality - b.quality || fileLabel(a.file).localeCompare(fileLabel(b.file)));
+  const takenMembers = new Set();
+  const takenFiles = new Set();
+  const pairs = [];
+  for (const item of pending) {
+    if (takenMembers.has(item.member.id) || takenFiles.has(item.file)) continue;
+    takenMembers.add(item.member.id);
+    takenFiles.add(item.file);
+    pairs.push(item);
   }
-  return kept;
+  pairs.sort((a, b) => Number(!!b.member.characterized) - Number(!!a.member.characterized) || a.member.label.localeCompare(b.member.label));
+  return pairs;
 }
 function selectedMembers(family) {
   const boxes = document.querySelectorAll("#members input:checked");
@@ -1728,7 +1875,20 @@ function activeTracks() {
 function currentFamily() {
   return CATALOG.families.find(family => family.og === document.getElementById("og").value) || null;
 }
+const SPECIES_COLORS = ["#1b4f72", "#c0392b", "#1e8449", "#b9770e", "#6c3483", "#117a65", "#922b21", "#1a5276"];
+let showToken = 0;
+function familySubstitutions() {
+  const family = currentFamily();
+  if (!family) return [];
+  return substitutions.filter(row => !row.og || row.og === family.og);
+}
+function modelFor(member) {
+  return files.some(file => matchScore(fileLabel(file), member) > 0);
+}
 function colorNodes(text, member, mode) {
+  if (mode === "species") {
+    return [{ kind: "color", params: { color: member.color || SPECIES_COLORS[0], selector: "all" } }];
+  }
   if (mode === "domains") {
     const tracks = activeTracks();
     return member.domains.filter(domain => tracks.has(domain.kind)).map(domain => ({
@@ -1741,7 +1901,7 @@ function colorNodes(text, member, mode) {
   }
   if (mode === "differences") {
     const positions = new Set();
-    for (const row of substitutions) {
+    for (const row of familySubstitutions()) {
       if (row.reference === member.id && row.ref_pos) positions.add(row.ref_pos);
       if (row.ortholog === member.id && row.orth_pos) positions.add(row.orth_pos);
     }
@@ -1765,8 +1925,7 @@ function tooltipNodes(member, mode) {
     kind: "component",
     params: { selector: { beg_auth_seq_id: domain.start, end_auth_seq_id: domain.end } },
     children: [
-      { kind: "tooltip", params: { text: domain.label + " " + domain.accession + " (" + domain.start + "-" + domain.end + ")" } },
-      { kind: "label", params: { text: domain.label } }
+      { kind: "tooltip", params: { text: domain.label + " " + domain.accession + " (" + domain.start + "-" + domain.end + ")" } }
     ]
   }));
 }
@@ -1800,25 +1959,46 @@ function structureNode(url, fileName, text, member, mode) {
     }]
   };
 }
+async function clearViewer() {
+  if (!viewer) return;
+  const empty = {
+    metadata: { version: "1", timestamp: new Date().toISOString() },
+    root: { kind: "root", children: [{ kind: "canvas", params: { background_color: "#f7f4ee" } }] }
+  };
+  try { await viewer.loadMvsData(JSON.stringify(empty), "mvsj"); } catch (err) { /* keep the status text */ }
+}
 async function showFamily() {
+  const token = ++showToken;
   const family = currentFamily();
   if (!viewer || !family) return;
   const members = selectedMembers(family);
   const pairs = assignFiles(files, members);
   const mode = document.getElementById("color-mode").value;
+  const legend = document.getElementById("domain-legend");
+  legend.replaceChildren();
   if (!pairs.length) {
+    await clearViewer();
+    if (token !== showToken) return;
+    const checked = members.length;
     setStatus(files.length
-      ? "None of the loaded files match the checked sequences. Superimposed files look like Orthogroup__ortholog__on__reference.pdb."
-      : "Choose the AlphaFold PDBs, or the superimposed folder plus the reference model.");
+      ? (checked
+        ? "None of the checked sequences have a model in this folder."
+        : "Check the characterized protein and the homologs to draw.")
+      : "Choose the structures folder next to this page. It holds the reference models and the fitted orthologs.");
     return;
   }
+  pairs.forEach((pair, index) => {
+    const color = pair.member.characterized ? SPECIES_COLORS[0] : SPECIES_COLORS[(index % (SPECIES_COLORS.length - 1)) + 1];
+    pair.member = Object.assign({}, pair.member, { color });
+  });
   const children = [{ kind: "canvas", params: { background_color: "#f7f4ee" } }];
   const urls = [];
   for (const pair of pairs) {
     const text = await pair.file.text();
+    if (token !== showToken) return;
     const url = URL.createObjectURL(new Blob([text], { type: "chemical/x-pdb" }));
     urls.push(url);
-    children.push(structureNode(url, pair.file.name, text, pair.member, mode));
+    children.push(structureNode(url, fileLabel(pair.file), text, pair.member, mode));
   }
   const state = {
     metadata: { version: "1", timestamp: new Date().toISOString(), title: family.og },
@@ -1826,21 +2006,40 @@ async function showFamily() {
   };
   try {
     await viewer.loadMvsData(JSON.stringify(state), "mvsj");
+    if (token !== showToken) {
+      for (const url of urls) URL.revokeObjectURL(url);
+      return;
+    }
     for (const url of liveUrls) URL.revokeObjectURL(url);
     liveUrls = urls;
-    const fitted = pairs.some(pair => pair.file.name.toLowerCase().includes("__on__"));
-    setStatus("Showing " + pairs.length + " model" + (pairs.length === 1 ? "" : "s") + " for " + family.og + ". "
-      + (fitted
-        ? "Fitted models overlap the reference when that reference PDB is included."
-        : "These coordinates are shown as stored. Load superimposed PDBs to put orthologs in one frame."));
+    const shown = pairs.map(pair => {
+      const name = pair.member.label + (pair.member.gene ? " " + pair.member.gene : "");
+      return pair.member.characterized ? name + " (characterized)" : name;
+    });
+    const missing = family.members.filter(member => !modelFor(member)).map(member => member.label);
+    const fitted = pairs.some(pair => fileLabel(pair.file).toLowerCase().includes("__on__"));
+    let message = "Showing " + shown.join(", ") + ".";
+    if (missing.length) message += " No model loaded for " + missing.join(", ") + ".";
+    message += fitted
+      ? " Fitted models share the characterized protein's frame. Uncheck a species to hide it."
+      : " These coordinates are shown as stored. Uncheck a species to hide it.";
+    setStatus(message);
   } catch (err) {
     for (const url of urls) URL.revokeObjectURL(url);
     setStatus("Mol* could not draw these models. " + (err && err.message ? err.message : err));
   }
-  const legend = document.getElementById("domain-legend");
-  const seen = new Set();
-  legend.replaceChildren();
-  if (mode === "domains") {
+  if (token !== showToken) return;
+  if (mode === "species") {
+    for (const pair of pairs) {
+      const span = document.createElement("span");
+      const swatch = document.createElement("i");
+      swatch.style.background = pair.member.color;
+      const name = pair.member.label + (pair.member.characterized ? " characterized" : "");
+      span.append(swatch, document.createTextNode(name));
+      legend.append(span);
+    }
+  } else if (mode === "domains") {
+    const seen = new Set();
     for (const pair of pairs) {
       for (const domain of pair.member.domains) {
         const key = domain.accession + domain.label;
@@ -1858,22 +2057,44 @@ async function showFamily() {
 function fillMembers() {
   const family = currentFamily();
   const box = document.getElementById("members");
+  const note = document.getElementById("member-note");
   box.replaceChildren();
   if (!family) return;
-  family.members.forEach((member, index) => {
+  let extras = 0;
+  family.members.forEach(member => {
+    if (files.length && !modelFor(member)) return;
     const label = document.createElement("label");
     const input = document.createElement("input");
     input.type = "checkbox";
     input.value = member.id;
-    input.checked = index < 6;
+    if (member.characterized || extras < 7) {
+      input.checked = true;
+      if (!member.characterized) extras += 1;
+    }
     input.addEventListener("change", () => { showFamily(); });
-    label.append(input, " " + member.label);
+    let text = member.label;
+    if (member.gene) text += " " + member.gene;
+    if (member.characterized) text += " — characterized";
+    label.append(input, document.createTextNode(" " + text));
     box.append(label);
   });
+  if (note) {
+    note.textContent = files.length
+      ? "Only sequences with a model in this folder are listed. Uncheck one to hide it."
+      : "The characterized protein and its closest match in each other species. Check a species to show that model.";
+  }
 }
 function readFiles(list) {
-  files = Array.from(list || []);
+  const all = Array.from(list || []);
+  files = all.filter(file => /\.(pdb|cif|ent|mmcif)$/i.test(file.name));
+  const subs = all.find(file => /substitutions\.tsv$/i.test(fileLabel(file).split("/").pop()));
+  fillMembers();
   showFamily();
+  if (!subs) return;
+  subs.text().then(text => {
+    substitutions = parseSubstitutions(text);
+    if (document.getElementById("color-mode").value === "differences") showFamily();
+  });
 }
 function parseSubstitutions(text) {
   const lines = text.split(/\r?\n/).filter(line => line.trim());
@@ -1893,7 +2114,7 @@ function parseSubstitutions(text) {
       orth_pos: Number.isNaN(orthPos) ? null : orthPos
     });
   }
-  return rows.filter(row => !currentFamily() || !row.og || row.og === currentFamily().og);
+  return rows;
 }
 function fillTracks() {
   const box = document.getElementById("track-boxes");
@@ -1962,8 +2183,9 @@ def render_structures(
     domain_index: dict[str, list[Domain]],
     seq_ids: dict[str, str],
     titles: dict[str, str],
+    candidates: dict | None = None,
 ) -> str:
-    catalog = structure_catalog(ogs, align_dir, domain_index, seq_ids, titles)
+    catalog = structure_catalog(ogs, align_dir, domain_index, seq_ids, titles, candidates)
     payload = json.dumps(catalog).replace("<", "\\u003c")
     n_members = sum(len(family["members"]) for family in catalog["families"])
     n_domains = sum(len(member["domains"]) for family in catalog["families"] for member in family["members"])
@@ -1981,7 +2203,7 @@ def render_structures(
             ]
         )
         + body,
-        "Load superimposed PDBs from 09_structure_comparison/superimposed together with the reference model so orthologs share one coordinate frame. Mol* is fetched from jsDelivr when the page opens.",
+        "The structures folder next to this page holds the characterized protein and the fitted homologs. Check a species to show or hide its model. Mol* is fetched from jsDelivr when the page opens.",
     )
 
 
@@ -2020,7 +2242,7 @@ def main() -> None:
     (outdir / "genomes.html").write_text(render_genomes(rows))
     (outdir / "protein_alignments.html").write_text(render_proteins(ogs, protein_dir, domain_index, seq_ids, candidates))
     (outdir / "codon_alignments.html").write_text(render_codons(report, codon_dir, domain_index, seq_ids, candidates))
-    (outdir / "structures.html").write_text(render_structures(ogs, protein_dir, domain_index, seq_ids, titles))
+    (outdir / "structures.html").write_text(render_structures(ogs, protein_dir, domain_index, seq_ids, titles, candidates))
     copy_table(args.busco, outdir / "tables" / "busco_summary.tsv")
     copy_table(args.codon_report, outdir / "tables" / "codon_alignment_report.tsv")
     print(f"[write_summary_pages] {len(rows)} genomes, {len(ogs)} protein alignments, {len(report)} codon rows, structures.html → {outdir}")

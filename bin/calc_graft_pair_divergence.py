@@ -13,6 +13,8 @@ from pathlib import Path
 
 from Bio import AlignIO
 
+from species_ids import canonical_species
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
@@ -36,7 +38,7 @@ def find_alignment(align_dir: Path, og: str) -> Path | None:
 
 
 def species_of(seq_id: str) -> str:
-    return seq_id.split("|")[0] if "|" in seq_id else seq_id.split(".")[0]
+    return canonical_species(seq_id)
 
 
 def pick_per_species(alignment) -> dict[str, str]:

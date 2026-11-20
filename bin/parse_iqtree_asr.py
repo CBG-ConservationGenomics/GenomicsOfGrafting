@@ -18,6 +18,8 @@ from pathlib import Path
 
 from Bio import Phylo
 
+from species_ids import canonical_species
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
@@ -42,9 +44,7 @@ def load_shift_tipsets(path: str) -> list[set[str]]:
 
 
 def species_of(seq_id: str) -> str:
-    if "|" in seq_id:
-        return seq_id.split("|")[0]
-    return re.sub(r"\.(clean|faa|fasta)$", "", seq_id, flags=re.I)
+    return canonical_species(seq_id)
 
 
 _NODE_LABEL = re.compile(r"^(Node\d+)")

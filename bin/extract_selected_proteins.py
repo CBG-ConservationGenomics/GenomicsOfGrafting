@@ -15,6 +15,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--selected-ogs", required=True)
     p.add_argument("--proteomes", nargs="+", required=True)
     p.add_argument("--out-fasta", required=True)
+    p.add_argument(
+        "--out-ogs",
+        default="",
+        help="Write the orthogroup IDs this FASTA was built from, one per line",
+    )
     return p.parse_args()
 
 
@@ -29,13 +34,19 @@ def id_keys(seq_id: str) -> set[str]:
 def main() -> None:
     args = parse_args()
     wanted: set[str] = set()
+    orthogroups: list[str] = []
     with open(args.selected_ogs) as fh:
         reader = csv.DictReader(fh, delimiter="\t")
         for row in reader:
+            og = (row.get("Orthogroup") or "").strip()
+            if og and og not in orthogroups:
+                orthogroups.append(og)
             for m in (row.get("members") or "").split(","):
                 m = m.strip()
                 if m:
                     wanted.add(m)
+    if args.out_ogs:
+        Path(args.out_ogs).write_text("".join(f"{og}\n" for og in orthogroups))
 
     if not wanted:
         raise SystemExit(

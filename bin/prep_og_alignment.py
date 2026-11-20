@@ -10,6 +10,8 @@ from Bio import AlignIO, SeqIO
 from Bio.Seq import Seq
 from Bio.SeqRecord import SeqRecord
 
+from species_ids import canonical_species
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
@@ -20,7 +22,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def species_of(seq_id: str) -> str:
-    return seq_id.split("|")[0] if "|" in seq_id else seq_id
+    return canonical_species(seq_id)
 
 
 def main() -> None:

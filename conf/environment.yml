@@ -21,6 +21,9 @@ dependencies:
   - eggnog-mapper>=2.1
   - busco>=5.4
   - iqtree>=2.2
+  # Structure comparison calls this executable USalign. The alignment-based
+  # TM-score is used only when the binary is absent.
+  - usalign>=20241201
   # HyPhy runs in this environment. A separate conf/hyphy.yml env is not created.
   - hyphy>=2.5
   - ncbi-datasets-cli

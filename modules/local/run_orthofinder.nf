@@ -33,6 +33,9 @@ process RUN_ORTHOFINDER {
         ${params.orthofinder_extra} \\
         -o OrthoFinder
 
+    results=\$(find OrthoFinder -mindepth 1 -maxdepth 1 -type d -name 'Results_*' | head -n 1)
+    python3 ${workflow.projectDir}/bin/normalize_orthofinder_ids.py --results "\$results"
+
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
         orthofinder: \$(orthofinder 2>&1 | head -n1 | sed 's/[^0-9.]*//')

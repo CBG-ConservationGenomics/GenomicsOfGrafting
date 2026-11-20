@@ -28,6 +28,22 @@ class ScenarioTest(unittest.TestCase):
         self.assertEqual(prep.on_tree(["Ath", "Sly", "Nbe"], tips), ["Ath_clean_Ath", "Sly_clean_Sly", "Nbe_clean_Nbe"])
         self.assertEqual(prep.on_tree(["Ath_clean", "Sly.clean"], tips), ["Ath_clean_Ath", "Sly_clean_Sly"])
 
+    def test_iqtree_node_names_are_removed_before_pcoc(self) -> None:
+        import tempfile
+
+        root = Path(tempfile.mkdtemp())
+        tree = root / "in.nwk"
+        tree.write_text("(Ath:0.1,(Sly:0.2,Nbe:0.3)Node1/88.5:0.4)Node2/100:0.05;\n")
+        out = root / "out.nwk"
+        tips = prep.root_and_prune(tree, ["Ath", "Sly", "Nbe"], out)
+        text = out.read_text()
+        self.assertEqual(set(tips), {"Ath", "Sly", "Nbe"})
+        self.assertNotIn("Node", text)
+        self.assertNotIn("/", text)
+        self.assertIn("Ath:", text)
+        self.assertIn("Sly:", text)
+        self.assertIn("Nbe:", text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -494,7 +494,7 @@ GraftingGeneFamilies/
 | DeepTMHMM | BioLib or local install |
 | ColabFold | GPU server. A host `colabfold_batch` is used when it is installed. Otherwise `workflows/alphafold.nf` pulls `ghcr.io/sokrypton/colabfold:1.6.0-cuda12` with Docker or Singularity/Apptainer and stores weights in `colabfold_cache` |
 | PCOC / CSUBST | Pulled during the convergence step (`carinerey/pcoc` and the CSUBST Biocontainer) when Docker or Singularity/Apptainer is available. The summary records a failed row if the pull cannot run |
-| USalign / TMalign | Optional TM-score in structure comparison |
+| USalign | TM-score in structure comparison. Installed by `conf/environment.yml` (`-profile conda`) |
 
 ---
 

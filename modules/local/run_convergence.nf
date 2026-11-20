@@ -87,7 +87,7 @@ process RUN_CONVERGENCE {
         "\$sbin" exec --bind "\$PWD" --pwd "\$PWD" "docker://\$image" "\$@"
     }
 
-    # Foreground ids such as Ath match OrthoFinder tips such as Ath_clean_Ath.
+    # Foreground ids such as Ath match OrthoFinder tips. Names are stored as Ath.
     if ! prep_convergence_inputs.py prepare \\
         --tree ${tree} \\
         --foreground ${foreground_tips} \\

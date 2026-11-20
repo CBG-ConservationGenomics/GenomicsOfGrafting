@@ -8,6 +8,7 @@ process EXTRACT_SELECTED_PROTEINS {
 
     output:
     path "selected_og_proteins.faa", emit: fasta
+    path "selected_og_proteins.ogs", emit: ogs
     path "versions.yml", emit: versions
 
     script:
@@ -17,7 +18,8 @@ process EXTRACT_SELECTED_PROTEINS {
     extract_selected_proteins.py \\
         --selected-ogs ${selected_tsv} \\
         --proteomes ${proteomes} \\
-        --out-fasta selected_og_proteins.faa
+        --out-fasta selected_og_proteins.faa \\
+        --out-ogs selected_og_proteins.ogs
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

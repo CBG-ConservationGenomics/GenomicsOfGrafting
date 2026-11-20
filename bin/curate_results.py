@@ -61,6 +61,7 @@ def parse_args() -> argparse.Namespace:
         help="Gene list. A symbol written after the species is the Name column",
     )
     p.add_argument("--signalp", default=None, help="SignalP prediction table used by the Signal peptide filter")
+    p.add_argument("--deeptmhmm", default=None, help="DeepTMHMM table used by the Transmembrane filter")
     p.add_argument(
         "--runtime-seconds",
         type=float,
@@ -868,15 +869,7 @@ def _is_signal(text: str) -> bool:
 
 
 def _tm_helices(text: str) -> int:
-    token = (text or "").strip()
-    if not token or token.lower() in {"glob", "globular", "none", "no", "other"}:
-        return 0
-    compact = re.sub(r"\s+", "", token)
-    runs = re.findall(r"M{4,}", compact)
-    if runs:
-        return len(runs)
-    labeled = re.findall(r"tm(?:\s*helix)?|transmembrane", token, re.IGNORECASE)
-    return len(labeled)
+    return family_table.transmembrane_helices(text)
 
 
 def species_from_wide(rows: list[dict]) -> list[dict]:
@@ -901,6 +894,7 @@ def build_records(
     species: list[dict],
     symbols: dict[str, str] | None = None,
     signal_index: dict[str, str] | None = None,
+    tm_index: dict[str, str] | None = None,
 ) -> list[dict]:
     wide_by = {r.get("Orthogroup", ""): r for r in wide}
     rank_by = {r.get("Orthogroup", ""): r for r in ranking}
@@ -921,18 +915,24 @@ def build_records(
         priority = num(rank.get("priority_score"))
         if priority is None:
             priority = num(fold.get("priority_score"))
+        members = [row.get("reference_id") or "", row.get("annotation_source_id") or ""]
+        members.extend(split_list(row.get("matched_members"), ";"))
+        members.extend(split_list(row.get("member_ids"), ","))
+        member_ids = [item for item in members if item]
         signal_text = (row.get("signalp") or "").strip()
         if signal_index:
-            members = [row.get("reference_id") or "", row.get("annotation_source_id") or ""]
-            members.extend(split_list(row.get("matched_members"), ";"))
-            members.extend(split_list(row.get("member_ids"), ","))
-            found = family_table.signal_for_members([item for item in members if item], signal_index)
+            found = family_table.signal_for_members(member_ids, signal_index)
             if found:
                 signal_text = found
+        tm_text = (row.get("deeptmhmm") or "").strip()
+        if tm_index:
+            found_tm = family_table.tm_for_members(member_ids, tm_index)
+            if found_tm:
+                tm_text = found_tm
         n_features, feature_note = count_features(
             row.get("interpro_domains", ""),
             signal_text,
-            row.get("deeptmhmm", ""),
+            tm_text,
         )
         records.append(
             {
@@ -956,8 +956,9 @@ def build_records(
                 "gos": split_list(row.get("eggnog_gos"), ","),
                 "interpro": row.get("interpro_domains", ""),
                 "signalp": signal_text,
-                "has_signal": _is_signal(signal_text) or _is_signal(row.get("deeptmhmm", "")),
-                "deeptmhmm": row.get("deeptmhmm", ""),
+                "has_signal": _is_signal(signal_text) or _is_signal(tm_text),
+                "has_tm": family_table.has_transmembrane(tm_text),
+                "deeptmhmm": tm_text,
                 "annotation_from": row.get("annotation_source_id", ""),
                 "members": split_list(row.get("member_ids"), ","),
                 "identity": identity,
@@ -1001,16 +1002,26 @@ def write_readme(path: Path, copied: list[str]) -> None:
         "gene symbol. Best interspecific %ID is the closest protein from another",
         "species, and Features counts domains, signal peptides, and transmembrane",
         "helices. The Signal peptide filter keeps families with a SignalP peptide.",
+        "The Transmembrane filter keeps families with a predicted helix.",
         "On the alignment pages, a feature switch keeps alignments that have that feature.",
         "Checkboxes on the alignment pages",
         "show or hide InterPro domains, signal peptides, transmembrane helices,",
         "and N-glycosylation sequons when those predictions exist.",
         "codon_alignments.html uses the same checkboxes on the codon alignment.",
-        "structures.html opens AlphaFold models in Mol*. Load the superimposed",
-        "PDBs from 09_structure_comparison/superimposed together with the",
-        "reference model so orthologs overlap. The page colors by pLDDT,",
+        "structures.html opens AlphaFold models in Mol*. After structure",
+        "comparison, superimposed/ holds the fitted ortholog PDBs, and",
+        "structures/ next to that page holds those models, the reference",
+        "PDBs, and substitutions.tsv. Choose the structures folder in the",
+        "viewer. The structure page draws the characterized protein together",
+        "with each checked homolog. The structure page lists the characterized",
+        "protein and the closest protein in each other species. The page colors by species, by pLDDT,",
         "by the same domain tracks as the alignments, or by amino-acid",
-        "differences from substitutions.tsv.",
+        "differences from substitutions.tsv. Domain names are listed under",
+        "the viewer and are not written across the cartoon.",
+        "structure_comparisons.html sorts homologs by how much they differ",
+        "from the characterized protein.",
+        "candidates.html keeps a family when a failed graft differs and a",
+        "successful graft that shares a species does not.",
         "",
         "tables/",
     ]
@@ -1293,6 +1304,8 @@ HTML = r"""<!DOCTYPE html>
       <a href="protein_alignments.html">Protein alignments</a>
       <a href="codon_alignments.html">Codon alignments</a>
       <a href="structures.html">Structures</a>
+      <a href="structure_comparisons.html">Comparisons</a>
+      <a href="candidates.html">Candidates</a>
     </nav>
   </div>
 </header>
@@ -1317,6 +1330,7 @@ HTML = r"""<!DOCTYPE html>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Search gene, orthogroup, description, domain" aria-label="Search families">
       <label class="check"><input id="signals" type="checkbox"> Signal peptide</label>
+      <label class="check"><input id="transmembrane" type="checkbox"> Transmembrane</label>
       <label class="check" id="ranked-wrap"><input id="ranked" type="checkbox"> Priority score &gt; 0</label>
       <span class="count" id="count"></span>
     </div>
@@ -1336,6 +1350,7 @@ const DATA = JSON.parse(document.getElementById("payload").textContent);
 const state = {
   q: "",
   signals: false,
+  transmembrane: false,
   ranked: false,
   sort: DATA.has_ranking ? "priority_score" : "max_id",
   dir: "desc",
@@ -1344,11 +1359,13 @@ const state = {
 
 const q = document.getElementById("q");
 const signals = document.getElementById("signals");
+const transmembrane = document.getElementById("transmembrane");
 const ranked = document.getElementById("ranked");
 if (!DATA.has_ranking) document.getElementById("ranked-wrap").hidden = true;
 
 q.addEventListener("input", () => { state.q = q.value.trim().toLowerCase(); draw(); });
 signals.addEventListener("change", () => { state.signals = signals.checked; draw(); });
+transmembrane.addEventListener("change", () => { state.transmembrane = transmembrane.checked; draw(); });
 ranked.addEventListener("change", () => { state.ranked = ranked.checked; draw(); });
 
 function isSignal(s) {
@@ -1363,9 +1380,15 @@ function hasSignal(row) {
 }
 function isTm(s) {
   if (!s) return false;
-  const t = s.trim().toLowerCase();
-  if (!t || t === "glob" || t === "globular" || t === "none" || t === "no") return false;
+  const raw = s.trim();
+  const t = raw.toLowerCase();
+  if (!t || t === "glob" || t === "globular" || t === "none" || t === "no" || t === "other") return false;
+  if (/M{4,}/.test(raw.replace(/\s+/g, ""))) return true;
   return t.includes("tm") || t.includes("transmem");
+}
+function hasTm(row) {
+  if (typeof row.has_tm === "boolean") return row.has_tm;
+  return isTm(row.deeptmhmm);
 }
 function fmt(n, digits) {
   if (n === null || n === undefined || Number.isNaN(n)) return "";
@@ -1406,6 +1429,7 @@ function filtered() {
   return DATA.families.filter(row => {
     if (state.q && !haystack(row).includes(state.q)) return false;
     if (state.signals && !hasSignal(row)) return false;
+    if (state.transmembrane && !hasTm(row)) return false;
     if (state.ranked && !(row.priority_score > 0)) return false;
     return true;
   }).sort(compare);
@@ -1806,7 +1830,11 @@ function draw() {
   const rows = filtered();
   const body = document.getElementById("body");
   if (!rows.length) {
-    const empty = state.signals && !state.q
+    const empty = state.transmembrane && state.signals && !state.q
+      ? "No families have a signal peptide and a transmembrane helix."
+      : state.transmembrane && !state.q
+      ? "No families have a predicted transmembrane helix."
+      : state.signals && !state.q
       ? "No families have a signal peptide."
       : "No families match.";
     body.innerHTML = `<tr><td class="empty" colspan="${columns().length + 1}">${empty}</td></tr>`;
@@ -1980,6 +2008,7 @@ def main() -> None:
 
     species = species_from_wide(wide)
     signal_index = family_table.index_signalp(family_table.read_signalp_rows(args.signalp))
+    tm_index = family_table.index_deeptmhmm(family_table.read_tsv(args.deeptmhmm))
     records = build_records(
         families,
         wide,
@@ -1988,6 +2017,7 @@ def main() -> None:
         species,
         load_symbols(args.genes_of_interest),
         signal_index,
+        tm_index,
     )
     provenance = load_provenance(args.provenance)
     candidate_check = load_candidate_check(args.candidate_check)

@@ -16,6 +16,7 @@ include { RUN_BUSCO                   } from './modules/local/run_busco'
 include { FILTER_BUSCO                } from './modules/local/filter_busco'
 include { COLLECT_BUSCO_SUMMARY       } from './modules/local/collect_busco_summary'
 include { RUN_ORTHOFINDER             } from './modules/local/run_orthofinder'
+include { NORMALIZE_ORTHOFINDER_IDS   } from './modules/local/normalize_orthofinder_ids'
 include { SELECT_ORTHOGROUPS          } from './modules/local/select_orthogroups'
 include { CHECK_CANDIDATE_CDS         } from './modules/local/check_candidate_cds'
 include { EXTRACT_SELECTED_PROTEINS   } from './modules/local/extract_selected_proteins'
@@ -245,6 +246,101 @@ def published(path) {
     return nonempty(path)
 }
 
+def tsvColumn(path, String column) {
+    if (!path) {
+        return [] as Set
+    }
+    def lines = new File(path.toString()).readLines()
+    if (!lines) {
+        return [] as Set
+    }
+    def header = lines[0].split('\t', -1)
+    def idx = header.findIndexOf { it == column }
+    if (idx < 0) {
+        return [] as Set
+    }
+    def values = [] as Set
+    lines.drop(1).each { line ->
+        if (!line.trim()) {
+            return
+        }
+        def cols = line.split('\t', -1)
+        if (idx < cols.length && cols[idx].trim()) {
+            values << cols[idx].trim()
+        }
+    }
+    return values
+}
+
+def orthogroupColumn(path) {
+    return tsvColumn(path, 'Orthogroup')
+}
+
+def sameOrthogroups(stamp, table) {
+    def want = orthogroupColumn(table)
+    if (!want) {
+        return true
+    }
+    if (!stamp) {
+        return false
+    }
+    def have = new File(stamp.toString()).readLines().collect { it.trim() }.findAll { it } as Set
+    return have.containsAll(want)
+}
+
+def idKeysOf(String seqId) {
+    def keys = [seqId, seqId.replace('|', '_')] as Set
+    def pipe = seqId.lastIndexOf('|')
+    if (pipe >= 0 && pipe < seqId.length() - 1) {
+        keys << seqId.substring(pipe + 1)
+    }
+    return keys
+}
+
+def orthogroupsWithProtein(fasta, table) {
+    def keys = [] as Set
+    new File(fasta.toString()).eachLine { line ->
+        if (line.startsWith('>')) {
+            def id = line.substring(1).split(/\s+/, 2)[0]
+            keys.addAll(idKeysOf(id))
+        }
+    }
+    def lines = new File(table.toString()).readLines()
+    if (lines.size() < 2) {
+        return [] as Set
+    }
+    def header = lines[0].split('\t', -1)
+    def ogIdx = header.findIndexOf { it == 'Orthogroup' }
+    def memIdx = header.findIndexOf { it == 'members' }
+    def matchIdx = header.findIndexOf { it == 'matched_members' }
+    def refIdx = header.findIndexOf { it == 'reference_member' }
+    def covered = [] as Set
+    lines.drop(1).each { line ->
+        if (!line.trim() || ogIdx < 0) {
+            return
+        }
+        def cols = line.split('\t', -1)
+        def ids = []
+        if (refIdx >= 0 && refIdx < cols.length) {
+            ids << cols[refIdx]
+        }
+        if (matchIdx >= 0 && matchIdx < cols.length) {
+            ids.addAll(cols[matchIdx].split(';') as List)
+        }
+        if (memIdx >= 0 && memIdx < cols.length) {
+            ids.addAll(cols[memIdx].split(',') as List)
+        }
+        def hit = ids.any { raw ->
+            def id = raw?.trim()
+            id && idKeysOf(id).any { keys.contains(it) }
+        }
+        if (hit) {
+            covered << cols[ogIdx].trim()
+        }
+    }
+    return covered
+}
+
 def discard(channel) {
     channel.subscribe { }
 }
@@ -282,7 +378,18 @@ def existingOrthofinder() {
     ]
 }
 
+def speciesIdsCurrent() {
+    def prior = existingOrthofinder()
+    if (!prior) {
+        return true
+    }
+    return new File(prior.results.toString(), ".species_ids_short").exists()
+}
+
 def existingSelection() {
+    if (!speciesIdsCurrent()) {
+        return null
+    }
     def dir = "${params.outdir}/05_selected_orthogroups"
     def tsv = published("${dir}/selected_orthogroups.tsv")
     def list = published("${dir}/selected_orthogroups.txt")
@@ -307,6 +414,9 @@ def existingCandidateCheck() {
 }
 
 def existingCodonAlignments() {
+    if (!speciesIdsCurrent()) {
+        return null
+    }
     def dir = "${params.outdir}/05b_codon_alignments"
     def report = published("${dir}/codon_alignment_report.tsv")
     def alignments = new File(file("${dir}/codon_alignments").toString())
@@ -317,6 +427,9 @@ def existingCodonAlignments() {
 }
 
 def existingIdentity() {
+    if (!speciesIdsCurrent()) {
+        return null
+    }
     def dir = "${params.outdir}/06_percent_identity"
     def pairwise = published("${dir}/pairwise_percent_identity.tsv")
     def summary = published("${dir}/summary_percent_identity.tsv")
@@ -330,6 +443,9 @@ def existingIdentity() {
 }
 
 def existingReport() {
+    if (!speciesIdsCurrent()) {
+        return null
+    }
     def dir = "${params.outdir}/07_tables"
     def table = published("${dir}/gene_families_of_interest.tsv")
     def wide = published("${dir}/gene_families_pctid_by_species.tsv")
@@ -340,15 +456,25 @@ def existingReport() {
 }
 
 def existingHandoff() {
+    if (!speciesIdsCurrent()) {
+        return null
+    }
     def dir = new File(file("${params.outdir}/08_alphafold_inputs/alphafold_inputs").toString())
     def manifest = published("${dir}/manifest.tsv")
     if (!params.reuse_outputs || !dir.isDirectory() || !manifest) {
+        return null
+    }
+    def about = new File("${dir}/README.txt")
+    if (!about.exists() || !about.getText("UTF-8").contains("closest ortholog in each other species")) {
         return null
     }
     return file(dir.toString())
 }
 
 def existingCurated() {
+    if (!speciesIdsCurrent()) {
+        return null
+    }
     def dir = "${params.outdir}/11_curated"
     def pages = ["index.html", "genomes.html", "protein_alignments.html", "codon_alignments.html", "structures.html"]
     if (!pages.every { published("${dir}/${it}") }) {
@@ -360,6 +486,24 @@ def existingCurated() {
     }
     def about = new File(readme.toString()).getText("UTF-8")
     if (!about.contains("feature switch keeps alignments")) {
+        return null
+    }
+    if (!about.contains("Transmembrane filter keeps families")) {
+        return null
+    }
+    if (!about.contains("characterized protein together")) {
+        return null
+    }
+    if (!about.contains("not written across the cartoon")) {
+        return null
+    }
+    if (!about.contains("closest protein in each other species")) {
+        return null
+    }
+    if (!about.contains("structure_comparisons.html sorts homologs")) {
+        return null
+    }
+    if (!about.contains("candidates.html keeps a family")) {
         return null
     }
     return file("${dir}/index.html")
@@ -620,7 +764,7 @@ workflow {
     // OrthoFinder (MSA mode so alignments are available for %ID).
     // A finished Results_* directory in 03_orthofinder is used as-is.
     def orthofinderPrior = existingOrthofinder()
-    if (orthofinderPrior) {
+    if (orthofinderPrior && speciesIdsCurrent()) {
         log.info "Reusing OrthoFinder results: ${orthofinderPrior.results}"
         ch_of_results = Channel.value(orthofinderPrior.results)
         ch_of_alignments = Channel.value(orthofinderPrior.alignments)
@@ -628,6 +772,15 @@ workflow {
         ch_gene_trees = Channel.value(orthofinderPrior.genes)
         ch_resolved_trees = Channel.value(orthofinderPrior.resolved)
         ch_sequence_ids = Channel.value(orthofinderPrior.seqids)
+    } else if (orthofinderPrior) {
+        log.warn "Rewriting OrthoFinder names to short species ids (Ath, not Ath_clean_Ath)"
+        NORMALIZE_ORTHOFINDER_IDS(orthofinderPrior.results)
+        ch_of_results = NORMALIZE_ORTHOFINDER_IDS.out.results.first()
+        ch_of_alignments = NORMALIZE_ORTHOFINDER_IDS.out.alignments.first()
+        ch_species_tree = NORMALIZE_ORTHOFINDER_IDS.out.species_tree.first()
+        ch_gene_trees = NORMALIZE_ORTHOFINDER_IDS.out.gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
+        ch_resolved_trees = NORMALIZE_ORTHOFINDER_IDS.out.resolved_gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
+        ch_sequence_ids = NORMALIZE_ORTHOFINDER_IDS.out.sequence_ids.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
     } else {
         RUN_ORTHOFINDER(ch_proteomes)
         ch_of_results = RUN_ORTHOFINDER.out.results.first()
@@ -760,6 +913,16 @@ workflow {
 
     // Extract only selected OG proteins for annotation
     def proteinsPrior = published("${params.outdir}/05_selected_orthogroups/selected_og_proteins.faa")
+    if (proteinsPrior && !speciesIdsCurrent()) {
+        log.warn "Selected proteins still use the long OrthoFinder species prefix; extracting them again"
+        proteinsPrior = null
+    }
+    def proteinOgs = published("${params.outdir}/05_selected_orthogroups/selected_og_proteins.ogs")
+    def selectedTable = nonempty("${params.outdir}/05_selected_orthogroups/selected_orthogroups.tsv")
+    if (proteinsPrior && !sameOrthogroups(proteinOgs, selectedTable)) {
+        log.warn "Selected proteins do not cover the current orthogroups; extracting them again"
+        proteinsPrior = null
+    }
     if (proteinsPrior) {
         log.info "Reusing selected proteins: ${proteinsPrior}"
         ch_ann_fasta = Channel.value(proteinsPrior)
@@ -818,6 +981,10 @@ workflow {
     }
 
     def identityPrior = existingIdentity()
+    if (identityPrior && selectedTable && !orthogroupColumn(identityPrior[1]).containsAll(orthogroupColumn(selectedTable))) {
+        log.warn "Percent identity does not include every selected orthogroup; calculating it again"
+        identityPrior = null
+    }
     if (identityPrior) {
         log.info "Reusing percent identity: ${identityPrior[1]}"
         ch_id_pairwise = Channel.value(identityPrior[0])
@@ -833,6 +1000,13 @@ workflow {
     }
 
     def reportPrior = existingReport()
+    if (reportPrior && !identityPrior) {
+        log.warn "Family tables predate the current percent identity; building them again"
+        reportPrior = null
+    } else if (reportPrior && selectedTable && !orthogroupColumn(reportPrior[0]).containsAll(orthogroupColumn(selectedTable))) {
+        log.warn "Family tables do not include every selected orthogroup; building them again"
+        reportPrior = null
+    }
     if (reportPrior) {
         log.info "Reusing family tables: ${reportPrior[0]}"
         ch_report_table = Channel.value(reportPrior[0])
@@ -856,6 +1030,10 @@ workflow {
     // BEFORE the AlphaFold handoff, so folding can follow that evidence.
     def runPatterns = params.run_evolutionary_patterns || params.run_graft_phenotype
     def rankingPrior = runPatterns ? published("${params.outdir}/10_evolutionary_patterns/graft_candidate_ranking.tsv") : null
+    if (rankingPrior && !speciesIdsCurrent()) {
+        log.warn "Graft ranking was built from the long OrthoFinder species prefix; ranking the families again"
+        rankingPrior = null
+    }
     if (rankingPrior) {
         log.info "Reusing evolutionary patterns: ${rankingPrior}"
         ch_af_priority = Channel.value(rankingPrior)
@@ -909,6 +1087,17 @@ workflow {
     }
 
     def handoffPrior = params.prepare_alphafold ? existingHandoff() : null
+    if (handoffPrior && (!proteinsPrior || !identityPrior)) {
+        log.warn "Rebuilding the AlphaFold handoff from the current proteins and percent identity"
+        handoffPrior = null
+    } else if (handoffPrior && proteinsPrior && selectedTable) {
+        def covered = orthogroupsWithProtein(proteinsPrior, selectedTable)
+        def staged = orthogroupColumn(file("${handoffPrior}/manifest.tsv"))
+        if (covered && !staged.containsAll(covered)) {
+            log.warn "AlphaFold handoff sequences cover ${staged.size()} of ${covered.size()} orthogroups that have a protein; rebuilding it"
+            handoffPrior = null
+        }
+    }
     if (handoffPrior) {
         log.info "Reusing AlphaFold handoff: ${handoffPrior}"
         ch_handoff = Channel.value(handoffPrior)
@@ -931,6 +1120,10 @@ workflow {
     // Channels left with no process are closed here. A value channel can be
     // read by every step that still runs, so only a fully skipped input is closed.
     def curatedPrior = existingCurated()
+    if (curatedPrior && !reportPrior) {
+        log.warn "Rebuilding the curated report so its alignments include the current orthogroups"
+        curatedPrior = null
+    }
     if (selectionPrior && !(params.build_codon_alignments && !codonPrior)) {
         discard(ch_of_results)
     }

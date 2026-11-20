@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -103,6 +104,23 @@ def is_signal_prediction(text: str) -> bool:
     return token.startswith(("SP", "LIPO", "TAT", "SEC", "PILIN")) or "SIGNAL" in token
 
 
+def transmembrane_helices(text: str) -> int:
+    """DeepTMHMM helix count. A run of M is a helix. GLOB and OTHER are not."""
+    token = (text or "").strip()
+    if not token or token.lower() in {"glob", "globular", "none", "no", "other", "-", "na"}:
+        return 0
+    compact = re.sub(r"\s+", "", token)
+    runs = re.findall(r"M{4,}", compact)
+    if runs:
+        return len(runs)
+    labeled = re.findall(r"tm(?:\s*helix)?|transmembrane", token, re.IGNORECASE)
+    return len(labeled)
+
+
+def has_transmembrane(text: str) -> bool:
+    return transmembrane_helices(text) > 0
+
+
 def read_signalp_rows(path: str | None) -> list[dict]:
     """SignalP 6 writes its column names on a '# ID' line, which a normal TSV reader drops."""
     if not path or not Path(path).exists() or Path(path).stat().st_size == 0:
@@ -174,13 +192,29 @@ def signal_for_members(members: list[str], index: dict[str, str]) -> str:
 def index_deeptmhmm(rows: list[dict]) -> dict[str, str]:
     out = {}
     for r in rows:
-        q = r.get("id") or r.get("ID") or r.get("query") or list(r.values())[0]
-        # summarize topology if present
+        q = r.get("id") or r.get("ID") or r.get("query") or (list(r.values())[0] if r else "")
         topo = r.get("predicted_topology") or r.get("topology") or r.get("prediction") or ""
         if not topo and len(r) > 1:
             topo = list(r.values())[1]
-        out[q] = topo
+        q = str(q or "").split()[0].strip()
+        topo = str(topo or "").strip()
+        if not q:
+            continue
+        for key in protein_keys(q):
+            out.setdefault(key, topo)
     return out
+
+
+def tm_for_members(members: list[str], index: dict[str, str]) -> str:
+    """A topology with a helix on any member, otherwise the first call in the family."""
+    fallback = ""
+    for member in members:
+        pred = lookup_annotation(index, member)
+        if has_transmembrane(pred):
+            return pred
+        if pred and not fallback:
+            fallback = pred
+    return fallback
 
 
 def annotate_for_members(members: list[str], eggnog, ipr, signalp, tmhmm) -> dict:
@@ -202,14 +236,15 @@ def annotate_for_members(members: list[str], eggnog, ipr, signalp, tmhmm) -> dic
         if m in ipr and not result["interpro_domains"]:
             result["interpro_domains"] = ipr[m]
             hit = True
-        if m in tmhmm and not result["deeptmhmm"]:
-            result["deeptmhmm"] = tmhmm[m]
+        if lookup_annotation(tmhmm, m) and not result["deeptmhmm"]:
+            result["deeptmhmm"] = lookup_annotation(tmhmm, m)
             hit = True
         if hit and not result["annotation_source_id"]:
             result["annotation_source_id"] = m
         if result["eggnog_description"] and result["interpro_domains"]:
             break
     result["signalp"] = signal_for_members(members, signalp)
+    result["deeptmhmm"] = tm_for_members(members, tmhmm)
     return result
 
 

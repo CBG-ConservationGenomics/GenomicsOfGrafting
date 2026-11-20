@@ -90,6 +90,7 @@ process CURATE_RESULTS {
         ${geneArg} \\
         --genes-of-interest ${genes_of_interest} \\
         --signalp ${signalp} \\
+        --deeptmhmm ${deeptmhmm} \\
         --runtime-seconds ${runtimeSeconds} \\
         --outdir .
 

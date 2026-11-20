@@ -18,7 +18,12 @@ class StructurePageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             alignment = root / "OG0000001.fa"
-            alignment.write_text(">Ath|Arabidopsis_thaliana|NP_1\nMKNGTF\n>Sly|Solanum_lycopersicum|XP_1\nMKNGTF\n")
+            alignment.write_text(
+                ">Ath|Arabidopsis_thaliana|NP_1\nMKNGTF\n"
+                ">Ath_clean_Ath|Arabidopsis_thaliana|NP_9\nMMMMMM\n"
+                ">Sly|Solanum_lycopersicum|XP_1\nMKNGTF\n"
+                ">Sly|Solanum_lycopersicum|XP_9\nMMMMMM\n"
+            )
             families = root / "families.tsv"
             families.write_text("Orthogroup\tgenes_of_interest\nOG0000001\tWOX4\n")
             interpro = root / "interpro.tsv"
@@ -32,18 +37,39 @@ class StructurePageTest(unittest.TestCase):
                 index,
                 {},
                 pages.orthogroup_titles(str(families)),
+                {
+                    "OG0000001": {
+                        "reference": "Ath|Arabidopsis_thaliana|NP_1",
+                        "gene": "WOX4",
+                        "matched": ["Ath|Arabidopsis_thaliana|NP_1"],
+                    }
+                },
             )
         self.assertIn("structures.html", html)
         self.assertIn("molstar@5.13.1", html)
         self.assertIn("OG0000001", html)
         self.assertIn("WOX4", html)
         self.assertIn("Homeobox domain", html)
+        self.assertIn('value="species"', html)
+        self.assertIn("webkitRelativePath", html)
         start = html.index('id="structure-catalog">') + len('id="structure-catalog">')
         end = html.index("</script>", start)
         catalog = json.loads(html[start:end])
-        self.assertEqual(catalog["families"][0]["members"][0]["domains"][0]["start"], 1)
-        self.assertEqual(catalog["families"][0]["members"][0]["domains"][0]["end"], 4)
+        members = catalog["families"][0]["members"]
+        self.assertEqual([member["id"] for member in members], [
+            "Ath|Arabidopsis_thaliana|NP_1",
+            "Sly|Solanum_lycopersicum|XP_1",
+        ])
+        self.assertEqual(members[0]["label"], "Ath NP_1")
+        self.assertTrue(members[0]["characterized"])
+        self.assertEqual(members[0]["gene"], "WOX4")
+        self.assertEqual(members[1]["label"], "Sly XP_1")
+        self.assertFalse(members[1]["characterized"])
+        self.assertEqual(members[0]["domains"][0]["start"], 1)
+        self.assertEqual(members[0]["domains"][0]["end"], 4)
         self.assertIn("pLDDT confidence", html)
+        self.assertNotIn('kind: "label"', html)
+        self.assertIn("if (files.length && !modelFor(member)) return;", html)
 
 
 if __name__ == "__main__":

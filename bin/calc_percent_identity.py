@@ -11,6 +11,8 @@ from pathlib import Path
 from Bio import AlignIO
 from Bio.Align import MultipleSeqAlignment
 
+from species_ids import canonical_species
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
@@ -37,7 +39,7 @@ def parse_args() -> argparse.Namespace:
 def short_label(seq_id: str) -> str:
     """Species plus locus, without the isoform suffix when the locus pattern is known."""
     parts = seq_id.split("|")
-    species = parts[0] if len(parts) >= 2 else ""
+    species = canonical_species(seq_id) if len(parts) >= 2 else ""
     tail = parts[-1]
     match = re.match(
         r"^(Solyc\d+g\d+|AT[1-5MC]G\d+|Niben\d+Scf\w+g\d+|Niben\w+g\d+|LOC\d+|(?:XP|NP|WP|YP)_\d+)",
@@ -60,17 +62,17 @@ def unique_labels(seq_ids: list[str]) -> list[str]:
             labels.append(base)
             continue
         tail = seq_id.split("|")[-1]
-        species = seq_id.split("|")[0] if "|" in seq_id else ""
+        species = canonical_species(seq_id) if "|" in seq_id else ""
         labels.append(f"{species}:{tail}" if species else tail)
     return labels
 
 
 def order_sequences(seq_ids: list[str], reference: str) -> list[str]:
     """Characterized protein first, then its same-species homologs, then the other species."""
-    ref_species = reference.split("|")[0] if "|" in reference else ""
+    ref_species = canonical_species(reference) if "|" in reference else ""
 
     def sort_key(seq_id: str) -> tuple:
-        species = seq_id.split("|")[0] if "|" in seq_id else seq_id
+        species = canonical_species(seq_id) if "|" in seq_id else seq_id
         return (
             0 if seq_id == reference else 1,
             0 if species == ref_species else 1,
@@ -93,7 +95,7 @@ def matrix_rows(
     pairs = []
     label_rows = []
     for seq_id, label in zip(ordered, labels):
-        species = seq_id.split("|")[0] if "|" in seq_id else ""
+        species = canonical_species(seq_id) if "|" in seq_id else ""
         label_rows.append(
             {
                 "Orthogroup": og,
@@ -117,8 +119,8 @@ def matrix_rows(
                     "seq_b": right,
                     "label_a": labels[left_i],
                     "label_b": labels[right_i],
-                    "species_a": left.split("|")[0] if "|" in left else "",
-                    "species_b": right.split("|")[0] if "|" in right else "",
+                    "species_a": canonical_species(left) if "|" in left else "",
+                    "species_b": canonical_species(right) if "|" in right else "",
                     "pct_identity": f"{pid:.2f}",
                     "reference_id": reference,
                 }
@@ -322,7 +324,7 @@ def main() -> None:
                     "query_species_ids": meta.get("query_species_ids", ""),
                     "query_id": ref,
                     "target_id": other,
-                    "target_species_id": other.split("|")[0] if "|" in other else "",
+                    "target_species_id": canonical_species(other) if "|" in other else "",
                     "pct_identity": f"{pid:.2f}",
                     "alignment_file": str(aln_path.name),
                 }

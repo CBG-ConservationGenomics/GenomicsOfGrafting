@@ -433,6 +433,41 @@ class FamilyColumnTest(unittest.TestCase):
         self.assertFalse(by_og["OG2"]["has_signal"])
         self.assertTrue(report.family_table.is_signal_prediction("TAT"))
 
+    def test_transmembrane_checkbox_uses_a_helix_on_any_member(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "deeptmhmm.tsv"
+            path.write_text(
+                "id\tpredicted_topology\n"
+                "Ath|Arabidopsis_thaliana|NP_1\tOOOOO\n"
+                "Sly|Solanum_lycopersicum|Solyc01g000010.1\tOOOMMMMMMMIIIII\n"
+                "Ath|Arabidopsis_thaliana|NP_2\tGLOB\n"
+            )
+            index = report.family_table.index_deeptmhmm(report.family_table.read_tsv(str(path)))
+        self.assertTrue(report.family_table.has_transmembrane(index["Solyc01g000010.1"]))
+        row = {
+            "Orthogroup": "OG1",
+            "genes_of_interest": "At1g01010",
+            "reference_id": "Ath_clean_Ath|Arabidopsis_thaliana|NP_1",
+            "member_ids": "Ath_clean_Ath|Arabidopsis_thaliana|NP_1,Sly_clean_Sly|Solanum_lycopersicum|Solyc01g000010.1",
+            "deeptmhmm": "OOOOO",
+        }
+        plain = {
+            "Orthogroup": "OG2",
+            "genes_of_interest": "At1g01020",
+            "reference_id": "Ath|Arabidopsis_thaliana|NP_2",
+            "member_ids": "Ath|Arabidopsis_thaliana|NP_2",
+            "deeptmhmm": "GLOB",
+        }
+        wide = [{"Orthogroup": "OG1", "best_pct_id_Ath": "100"}, {"Orthogroup": "OG2", "best_pct_id_Ath": "80"}]
+        species = [{"id": "Ath"}]
+        records = report.build_records([row, plain], wide, [], [], species, {}, None, index)
+        by_og = {item["orthogroup"]: item for item in records}
+        self.assertTrue(by_og["OG1"]["has_tm"])
+        self.assertIn("MMMMMMM", by_og["OG1"]["deeptmhmm"])
+        self.assertFalse(by_og["OG2"]["has_tm"])
+        self.assertIn('id="transmembrane"', report.HTML)
+        self.assertIn("state.transmembrane", report.HTML)
+
 
 if __name__ == "__main__":
     unittest.main()
