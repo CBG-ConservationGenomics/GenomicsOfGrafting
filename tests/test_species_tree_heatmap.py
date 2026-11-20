@@ -389,6 +389,8 @@ class FamilyColumnTest(unittest.TestCase):
         record = report.build_records([row], wide, [], [], species, symbols)[0]
         self.assertEqual(record["name"], "ALF4")
         self.assertEqual(record["best_interspecific"], 47)
+        self.assertIsNone(record["identity"]["Ath_clean_Ath"])
+        self.assertEqual(record["max_id"], 47)
         self.assertEqual(record["n_features"], 4)
         self.assertIn("2 domains", record["feature_note"])
         self.assertIn("signal peptide", record["feature_note"])
@@ -396,6 +398,22 @@ class FamilyColumnTest(unittest.TestCase):
         shared = dict(row, genes_of_interest="At5g48150;At2g04890", reference_gene="At2g04890")
         named = report.build_records([shared], wide, [], [], species, symbols)[0]
         self.assertEqual(named["name"], "WOX2")
+
+    def test_heatmap_omits_paralogs_of_the_characterized_gene(self) -> None:
+        matrix = {
+            "labels": ["Ath ref", "Ath para", "Sly"],
+            "full": ["Ath|NP_1", "Ath|NP_9", "Sly|XP_1"],
+            "species": ["Ath_clean_Ath", "Ath_clean_Ath", "Sly_clean_Sly"],
+            "reference": [True, False, False],
+            "values": [
+                [None, 80.0, 47.0],
+                [80.0, None, 40.0],
+                [47.0, 40.0, None],
+            ],
+        }
+        kept = report.drop_same_species_paralogs(matrix)
+        self.assertEqual(kept["full"], ["Ath|NP_1", "Sly|XP_1"])
+        self.assertEqual(report.identities_to_reference(kept), [47.0])
 
     def test_signalp_comment_header_selects_the_family(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

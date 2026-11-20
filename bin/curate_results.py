@@ -804,6 +804,35 @@ def reference_species_code(row: dict) -> str:
     return ""
 
 
+def drop_same_species_paralogs(matrix: dict) -> dict:
+    """Keep the characterized protein and drop its other copies in that species."""
+    species = matrix.get("species") or []
+    reference = matrix.get("reference") or []
+    ref_species = ""
+    for sid, is_ref in zip(species, reference):
+        if is_ref:
+            ref_species = column_species(sid)
+            break
+    if not ref_species:
+        return matrix
+    keep = [
+        i
+        for i, (sid, is_ref) in enumerate(zip(species, reference))
+        if is_ref or column_species(sid) != ref_species
+    ]
+    if len(keep) == len(species):
+        return matrix
+    return _permute_matrix(matrix, keep)
+
+
+def identities_to_reference(matrix: dict) -> list[float]:
+    reference = matrix.get("reference") or []
+    if True not in reference:
+        return []
+    row = matrix["values"][reference.index(True)]
+    return [value for value in row if value is not None]
+
+
 def best_interspecific(identity: dict[str, float | None], reference_code: str) -> float | None:
     """Highest identity from the characterized protein to a different species."""
     values = []
@@ -907,10 +936,13 @@ def build_records(
         rank = rank_by.get(og, {})
         fold = fold_by.get(og, {})
         identity = {}
+        ref_code = reference_species_code(row)
         for sp in species:
             best = num(wide_row.get(f"best_pct_id_{sp['id']}"))
             if best is None:
                 best = num(wide_row.get(f"mean_pct_id_{sp['id']}"))
+            if ref_code and column_species(sp["id"]) == ref_code:
+                best = None
             identity[sp["id"]] = best
         priority = num(rank.get("priority_score"))
         if priority is None:
@@ -951,7 +983,7 @@ def build_records(
                 "n_species": num(row.get("n_species_with_members")),
                 "mean_id": num(row.get("mean_pct_id_to_ref")),
                 "min_id": num(row.get("min_pct_id_to_ref")),
-                "max_id": num(row.get("max_pct_id_to_ref")),
+                "max_id": best_interspecific(identity, ref_code),
                 "description": row.get("eggnog_description", ""),
                 "gos": split_list(row.get("eggnog_gos"), ","),
                 "interpro": row.get("interpro_domains", ""),
@@ -1022,6 +1054,7 @@ def write_readme(path: Path, copied: list[str]) -> None:
         "from the characterized protein.",
         "candidates.html keeps a family when a failed graft differs and a",
         "successful graft that shares a species does not.",
+        "Same-species paralogs are left out of the identity table.",
         "",
         "tables/",
     ]
@@ -1445,7 +1478,7 @@ function columns() {
     label: sp.id,
     title: "Closest protein to the reference in " + sp.label
   }));
-  cols.push({ key: "max_id", label: "Best %ID", title: "Closest protein to the reference in this family" });
+  cols.push({ key: "max_id", label: "Best %ID", title: "Closest protein from another species. Paralogs of the characterized gene are not included." });
   cols.push({ key: "best_interspecific", label: "Best interspecific %ID", title: "Highest identity between the characterized protein and a protein from another species" });
   cols.push({ key: "n_features", label: "Features", title: "InterPro domains, signal peptides, and transmembrane helices" });
   if (DATA.has_ranking) cols.push({ key: "priority_score", label: "Priority" });
@@ -1519,7 +1552,7 @@ function matrixHtml(row) {
     ? "Rows and columns follow this family's OrthoFinder gene tree, top to bottom and left to right. The tree on the left uses those branch lengths. The characterized protein is marked *. A protein absent from the tree is listed after the tips."
     : (row.gene_tree_status
       ? `Pairwise identity for every protein in this alignment. Gene tree was not drawn. ${row.gene_tree_status}`
-      : "Pairwise identity for every protein in this alignment. The characterized protein is marked * and listed first. Homologs from the same species each have their own row.");
+      : "Pairwise identity for every protein in this alignment. The characterized protein is marked * and listed first. Paralogs from that same species are omitted.");
   const table = `<table class="heat"><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table>`;
   const fig = onTree
     ? `<div class="heat-fig" data-og="${esc(row.orthogroup)}"><svg class="heat-tree" width="168" height="1" role="img" aria-label="OrthoFinder gene tree"></svg><div class="heat-scroll">${table}</div></div>`
@@ -1820,8 +1853,8 @@ function detail(row) {
   const min = row.min_id === null ? "—" : fmt(row.min_id, 1);
   const max = row.max_id === null ? "—" : fmt(row.max_id, 1);
   const matrixOrder = row.gene_tree
-    ? "the matrix below keeps every homolog, in this family's OrthoFinder gene-tree order."
-    : "the matrix below keeps every homolog.";
+    ? "the matrix below keeps homologs from other species, in this family's OrthoFinder gene-tree order."
+    : "the matrix below keeps homologs from other species.";
   add("% identity to reference", `Closest protein is ${max}%. The most distant protein is ${min}%. Each species column is that closest protein, and ${matrixOrder}`);
   return `<tr class="detail"><td></td><td colspan="${columns().length}"><dl class="detail-grid">${items.join("")}</dl>${matrixHtml(row)}</td></tr>`;
 }
@@ -1858,7 +1891,7 @@ function draw() {
         <td>${esc(row.genes)}</td>
         <td class="name" title="${esc(row.name || "")}">${esc(row.name) || '<span class="muted">—</span>'}</td>
         ${ids}
-        <td class="idcell" style="${idStyle(row.max_id)}" title="Closest protein to the reference">${row.max_id === null ? "·" : fmt(row.max_id, 0)}</td>
+        <td class="idcell" style="${idStyle(row.max_id)}" title="Closest protein from another species">${row.max_id === null ? "·" : fmt(row.max_id, 0)}</td>
         <td class="idcell" style="${idStyle(row.best_interspecific)}" title="Highest identity to a protein from another species">${row.best_interspecific === null || row.best_interspecific === undefined ? "·" : fmt(row.best_interspecific, 0)}</td>
         <td class="features" title="${esc(row.feature_note || "No domains, signal peptide, or transmembrane helix")}">${row.n_features ? fmt(row.n_features, 0) : "·"}</td>
         ${extra}
@@ -1888,7 +1921,7 @@ document.getElementById("stats").innerHTML = cards.map(([label, value, tip]) =>
 ).join("");
 const bits = [`Report date ${esc(DATA.generated)}.`];
 bits.push("Genes mined are the literature genes placed in an orthogroup. Species in the run are the proteomes included in this job. Proteomes downloaded counts remote NCBI or URL fetches, not a local file. Run time is from job start until this report.");
-bits.push("Name is the gene symbol of the characterized gene. Each species column is the closest protein from that species to the reference. Best %ID is the single closest protein in the family, and Best interspecific %ID excludes the characterized species. Features counts InterPro domains, a signal peptide, and transmembrane helices. Darker green is higher identity.");
+bits.push("Name is the gene symbol of the characterized gene. Each species column is the closest protein from that species to the characterized protein. Paralogs in the characterized species are left blank and are omitted from the heatmap. Best %ID is the closest protein from another species. Features counts InterPro domains, a signal peptide, and transmembrane helices. Darker green is higher identity.");
 if (DATA.species_tree) bits.push("The OrthoFinder species tree is drawn at the top of the table. Branch lengths are the species-tree distances.");
 else if (DATA.species_tree_status) bits.push("Species tree was not drawn. " + DATA.species_tree_status);
 bits.push("Open a family to see its identity heatmap. When OrthoFinder wrote a gene tree for that family, the heatmap follows the gene tree and the tree is drawn beside the matrix.");
@@ -2044,8 +2077,17 @@ def main() -> None:
     print(f"[curate_results] {len(gene_trees)} of {len(matrices)} identity matrices have an OrthoFinder gene tree")
     for og, gene_tree in gene_trees.items():
         matrices[og] = reorder_matrix_by_sequence(matrices[og], gene_tree["order"])
+    for og, matrix in list(matrices.items()):
+        matrices[og] = drop_same_species_paralogs(matrix)
     for rec in records:
-        rec["matrix"] = matrices.get(rec["orthogroup"])
+        matrix = matrices.get(rec["orthogroup"])
+        rec["matrix"] = matrix
+        if matrix:
+            vals = identities_to_reference(matrix)
+            if vals:
+                rec["max_id"] = max(vals)
+                rec["min_id"] = min(vals)
+                rec["mean_id"] = sum(vals) / len(vals)
         gene_tree = gene_trees.get(rec["orthogroup"])
         if gene_tree:
             rec["gene_tree"] = gene_tree

@@ -406,6 +406,10 @@ _PAGE = r"""<!DOCTYPE html>
   .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:1rem; margin-top:1rem; }
   .filters label { display:block; margin:0.35rem 0; }
   input[type="search"] { width:min(24rem, 100%); padding:0.35rem 0.5rem; }
+  .ranges { display:flex; flex-wrap:wrap; gap:0.8rem 1.2rem; margin-top:0.8rem; }
+  .ranges label { margin:0; font-size:0.75rem; letter-spacing:0.03em; text-transform:uppercase; color:var(--muted); }
+  .ranges span { display:flex; gap:0.35rem; margin-top:0.25rem; }
+  .ranges input { width:6.2rem; font:15px/1.3 "Avenir Next","Segoe UI",sans-serif; text-transform:none; letter-spacing:0; color:var(--ink); padding:0.3rem 0.4rem; border:1px solid var(--line); border-radius:6px; background:#fff; }
   .note { color:var(--muted); font-size:0.9rem; }
   .scroller { overflow-x:auto; }
   table { width:100%; border-collapse:collapse; }
@@ -440,6 +444,7 @@ _PAGE = r"""<!DOCTYPE html>
     <label><input id="f-confident" type="checkbox"> Has a confident substitution (pLDDT at least 50 on both sides)</label>
     <label><input id="f-fold" type="checkbox"> Same fold with a local difference (lowest TM-score 0.5–0.8)</label>
     <label><input id="f-pair" type="checkbox"> Differs in a failed graft and matches in a successful graft that shares a species</label>
+    <div class="ranges" id="ranges"></div>
     <p class="note" id="count"></p>
   </section>
   <section class="panel">
@@ -466,6 +471,30 @@ const COLS = [
   { key: "pair_control", label: "Pair control", type: "text" }
 ];
 const state = { key: "n_pair_yes", dir: "desc" };
+const ranges = document.getElementById("ranges");
+for (const col of COLS) {
+  if (col.type !== "num") continue;
+  const label = document.createElement("label");
+  label.append(col.label);
+  const pair = document.createElement("span");
+  for (const side of ["min", "max"]) {
+    const input = document.createElement("input");
+    input.type = "number";
+    input.step = "any";
+    input.id = "f-" + col.key + "-" + side;
+    input.placeholder = side === "min" ? "at least" : "at most";
+    input.addEventListener("input", render);
+    pair.append(input);
+  }
+  label.append(pair);
+  ranges.append(label);
+}
+function limit(key, side) {
+  const input = document.getElementById("f-" + key + "-" + side);
+  if (!input || input.value.trim() === "") return null;
+  const value = Number(input.value);
+  return Number.isFinite(value) ? value : null;
+}
 function show(value, key) {
   if (value === null || value === undefined || value === "") {
     if (key === "beyond") return "not tested";
@@ -499,6 +528,16 @@ function selected(row) {
   if (document.getElementById("f-confident").checked && !(row.n_confident > 0)) return false;
   if (document.getElementById("f-fold").checked && !(row.tm_min !== null && row.tm_min >= 0.5 && row.tm_min <= 0.8)) return false;
   if (document.getElementById("f-pair").checked && row.pair_control !== "yes") return false;
+  for (const col of COLS) {
+    if (col.type !== "num") continue;
+    const low = limit(col.key, "min");
+    const high = limit(col.key, "max");
+    if (low === null && high === null) continue;
+    const value = row[col.key];
+    if (value === null || value === undefined || value === "") return false;
+    if (low !== null && Number(value) < low) return false;
+    if (high !== null && Number(value) > high) return false;
+  }
   return true;
 }
 function render() {

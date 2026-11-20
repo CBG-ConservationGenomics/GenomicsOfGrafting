@@ -95,6 +95,8 @@ class PairControlTest(unittest.TestCase):
         self.assertIn("Ath>Sly", html)
         self.assertIn('"pair_control": "yes"', html)
         self.assertIn('"junction": true', html)
+        self.assertIn('input.id = "f-" + col.key + "-" + side', html)
+        self.assertIn('placeholder = side === "min" ? "at least" : "at most"', html)
 
     def test_ranking_supplies_beyond_relatedness_when_the_divergence_table_is_absent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

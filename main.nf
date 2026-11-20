@@ -506,6 +506,9 @@ def existingCurated() {
     if (!about.contains("candidates.html keeps a family")) {
         return null
     }
+    if (!about.contains("Same-species paralogs are left out")) {
+        return null
+    }
     return file("${dir}/index.html")
 }
 
