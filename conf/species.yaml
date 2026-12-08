@@ -77,14 +77,6 @@ species:
     busco_lineage: embryophyta_odb10
     notes: "Random wider-test pick. Cmos_1.0, scaffold"
 
-  - id: Ach
-    genus: Annona
-    species: cherimola
-    source: ncbi
-    accession: GCA_030490835.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. ASM3049083v1, chromosome"
-
   - id: Atr
     genus: Amaranthus
     species: tricolor
@@ -101,14 +93,6 @@ species:
     busco_lineage: embryophyta_odb10
     notes: "Random wider-test pick. GDT2T_hap1, complete genome"
 
-  - id: Fpe
-    genus: Fraxinus
-    species: pennsylvanica
-    source: ncbi
-    accession: GCA_051941005.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. ASM5194100v1, chromosome"
-
   - id: Tba
     genus: Taxus
     species: baccata
@@ -116,14 +100,6 @@ species:
     accession: GCF_982231675.1
     busco_lineage: embryophyta_odb10
     notes: "Random wider-test pick. B236-h1, chromosome"
-
-  - id: Hvi
-    genus: Hamamelis
-    species: virginiana
-    source: ncbi
-    accession: GCA_017140935.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. Hvir_nuclei_sn_run2_2, scaffold"
 
   - id: Jre
     genus: Juglans
@@ -149,30 +125,6 @@ species:
     busco_lineage: embryophyta_odb10
     notes: "Random wider-test pick. C195_Genome, scaffold"
 
-  - id: Amo
-    genus: Annona
-    species: montana
-    source: ncbi
-    accession: GCA_050575065.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. ASM5057506v1, chromosome"
-
-  - id: Rmu
-    genus: Rosa
-    species: multiflora
-    source: ncbi
-    accession: GCA_002564525.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. RMU_r2.0, scaffold"
-
-  - id: Tgr
-    genus: Torreya
-    species: grandis
-    source: ncbi
-    accession: GCA_037957365.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. ASM3795736v1, contig"
-
   - id: Can
     genus: Capsicum
     species: annuum
@@ -180,35 +132,3 @@ species:
     accession: GCF_002878395.1
     busco_lineage: embryophyta_odb10
     notes: "Random wider-test pick. UCD10Xv1.1, chromosome"
-
-  - id: Pfr
-    genus: Prunus
-    species: fruticosa
-    source: ncbi
-    accession: GCA_018703695.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. JKI_Pf_1.0, chromosome"
-
-  - id: Mte
-    genus: Macadamia
-    species: tetraphylla
-    source: ncbi
-    accession: GCA_022985045.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. ASM2298504v1, chromosome"
-
-  - id: Pma
-    genus: Picea
-    species: mariana
-    source: ncbi
-    accession: GCA_032191745.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. Pmariana_40-10-1_v1, scaffold"
-
-  - id: Jmi
-    genus: Juglans
-    species: microcarpa
-    source: ncbi
-    accession: GCA_003123845.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. ASM312384v1, scaffold"

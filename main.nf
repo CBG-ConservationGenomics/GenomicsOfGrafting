@@ -778,20 +778,20 @@ workflow {
     } else if (orthofinderPrior) {
         log.warn "Rewriting OrthoFinder names to short species ids (Ath, not Ath_clean_Ath)"
         NORMALIZE_ORTHOFINDER_IDS(orthofinderPrior.results)
-        ch_of_results = NORMALIZE_ORTHOFINDER_IDS.out.results.first()
-        ch_of_alignments = NORMALIZE_ORTHOFINDER_IDS.out.alignments.first()
-        ch_species_tree = NORMALIZE_ORTHOFINDER_IDS.out.species_tree.first()
-        ch_gene_trees = NORMALIZE_ORTHOFINDER_IDS.out.gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
-        ch_resolved_trees = NORMALIZE_ORTHOFINDER_IDS.out.resolved_gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
-        ch_sequence_ids = NORMALIZE_ORTHOFINDER_IDS.out.sequence_ids.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
+        ch_of_results = NORMALIZE_ORTHOFINDER_IDS.out.results
+        ch_of_alignments = NORMALIZE_ORTHOFINDER_IDS.out.alignments
+        ch_species_tree = NORMALIZE_ORTHOFINDER_IDS.out.species_tree
+        ch_gene_trees = NORMALIZE_ORTHOFINDER_IDS.out.gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv"))
+        ch_resolved_trees = NORMALIZE_ORTHOFINDER_IDS.out.resolved_gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv"))
+        ch_sequence_ids = NORMALIZE_ORTHOFINDER_IDS.out.sequence_ids.ifEmpty(file("${projectDir}/assets/empty.tsv"))
     } else {
         RUN_ORTHOFINDER(ch_proteomes)
-        ch_of_results = RUN_ORTHOFINDER.out.results.first()
-        ch_of_alignments = RUN_ORTHOFINDER.out.alignments.first()
-        ch_species_tree = RUN_ORTHOFINDER.out.species_tree.first()
-        ch_gene_trees = RUN_ORTHOFINDER.out.gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
-        ch_resolved_trees = RUN_ORTHOFINDER.out.resolved_gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
-        ch_sequence_ids = RUN_ORTHOFINDER.out.sequence_ids.ifEmpty(file("${projectDir}/assets/empty.tsv")).first()
+        ch_of_results = RUN_ORTHOFINDER.out.results
+        ch_of_alignments = RUN_ORTHOFINDER.out.alignments
+        ch_species_tree = RUN_ORTHOFINDER.out.species_tree
+        ch_gene_trees = RUN_ORTHOFINDER.out.gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv"))
+        ch_resolved_trees = RUN_ORTHOFINDER.out.resolved_gene_trees.ifEmpty(file("${projectDir}/assets/empty.tsv"))
+        ch_sequence_ids = RUN_ORTHOFINDER.out.sequence_ids.ifEmpty(file("${projectDir}/assets/empty.tsv"))
     }
 
     // Select orthogroups containing genes of interest
@@ -813,9 +813,9 @@ workflow {
             ch_id_maps,
             ch_gffs
         )
-        ch_crosswalk = SELECT_ORTHOGROUPS.out.crosswalk.first()
-        ch_sel_tsv_raw = SELECT_ORTHOGROUPS.out.tsv.first()
-        ch_sel_list_raw = SELECT_ORTHOGROUPS.out.list.first()
+        ch_crosswalk = SELECT_ORTHOGROUPS.out.crosswalk
+        ch_sel_tsv_raw = SELECT_ORTHOGROUPS.out.tsv
+        ch_sel_list_raw = SELECT_ORTHOGROUPS.out.list
     }
 
     // Optional confirmation that the resolved annotation CDS and protein
@@ -902,8 +902,8 @@ workflow {
             ch_of_results,
             ch_cds_split.codon.collect()
         )
-        ch_codon_dir = BUILD_CODON_ALIGNMENTS.out.dir.first()
-        ch_codon_report = BUILD_CODON_ALIGNMENTS.out.report.first()
+        ch_codon_dir = BUILD_CODON_ALIGNMENTS.out.dir
+        ch_codon_report = BUILD_CODON_ALIGNMENTS.out.report
     } else if (params.codon_alignments_dir) {
         ch_codon_dir = Channel.fromPath(params.codon_alignments_dir, checkIfExists: true).first()
         ch_codon_report = Channel.fromPath("${projectDir}/assets/empty.tsv")
@@ -931,7 +931,7 @@ workflow {
         ch_ann_fasta = Channel.value(proteinsPrior)
     } else {
         EXTRACT_SELECTED_PROTEINS(ch_sel_tsv, ch_proteomes)
-        ch_ann_fasta = EXTRACT_SELECTED_PROTEINS.out.fasta.first()
+        ch_ann_fasta = EXTRACT_SELECTED_PROTEINS.out.fasta
     }
     if (orthofinderPrior && proteinsPrior) {
         discard(ch_proteomes)
@@ -947,7 +947,7 @@ workflow {
         ch_eggnog = Channel.value(eggnogPrior)
     } else if (params.run_eggnog) {
         ANNOTATE_EGGNOG(ch_ann_fasta)
-        ch_eggnog = ANNOTATE_EGGNOG.out.annotations.first()
+        ch_eggnog = ANNOTATE_EGGNOG.out.annotations
         annotationRan = true
     } else {
         ch_eggnog = Channel.value(file("${projectDir}/assets/empty.tsv"))
@@ -957,7 +957,7 @@ workflow {
         ch_ips = Channel.value(ipsPrior)
     } else if (params.run_interproscan) {
         ANNOTATE_INTERPROSCAN(ch_ann_fasta)
-        ch_ips = ANNOTATE_INTERPROSCAN.out.tsv.first()
+        ch_ips = ANNOTATE_INTERPROSCAN.out.tsv
         annotationRan = true
     } else {
         ch_ips = Channel.value(file("${projectDir}/assets/empty.tsv"))
@@ -967,7 +967,7 @@ workflow {
         ch_signalp = Channel.value(signalpPrior)
     } else if (params.run_signalp) {
         ANNOTATE_SIGNALP(ch_ann_fasta)
-        ch_signalp = ANNOTATE_SIGNALP.out.tsv.first()
+        ch_signalp = ANNOTATE_SIGNALP.out.tsv
         annotationRan = true
     } else {
         ch_signalp = Channel.value(file("${projectDir}/assets/empty.tsv"))
@@ -977,7 +977,7 @@ workflow {
         ch_tm = Channel.value(tmPrior)
     } else if (params.run_deeptmhmm) {
         ANNOTATE_DEEPTMHMM(ch_ann_fasta)
-        ch_tm = ANNOTATE_DEEPTMHMM.out.tsv.first()
+        ch_tm = ANNOTATE_DEEPTMHMM.out.tsv
         annotationRan = true
     } else {
         ch_tm = Channel.value(file("${projectDir}/assets/empty.tsv"))
@@ -996,10 +996,10 @@ workflow {
         ch_id_labels = Channel.value(identityPrior[3])
     } else {
         CALC_PERCENT_IDENTITY(ch_sel_list, ch_sel_tsv, ch_of_alignments)
-        ch_id_pairwise = CALC_PERCENT_IDENTITY.out.pairwise.first()
-        ch_id_summary = CALC_PERCENT_IDENTITY.out.summary.first()
-        ch_id_pairs = CALC_PERCENT_IDENTITY.out.matrix_pairs.first()
-        ch_id_labels = CALC_PERCENT_IDENTITY.out.matrix_labels.first()
+        ch_id_pairwise = CALC_PERCENT_IDENTITY.out.pairwise
+        ch_id_summary = CALC_PERCENT_IDENTITY.out.summary
+        ch_id_pairs = CALC_PERCENT_IDENTITY.out.matrix_pairs
+        ch_id_labels = CALC_PERCENT_IDENTITY.out.matrix_labels
     }
 
     def reportPrior = existingReport()
@@ -1025,8 +1025,8 @@ workflow {
             ch_signalp,
             ch_tm
         )
-        ch_report_table = MAKE_REPORT.out.table.first()
-        ch_report_wide = MAKE_REPORT.out.wide.first()
+        ch_report_table = MAKE_REPORT.out.table
+        ch_report_wide = MAKE_REPORT.out.wide
     }
 
     // Evolutionary patterns (selection, convergence, ASR, divergence)
@@ -1084,7 +1084,7 @@ workflow {
             ch_codon,
             ch_codon_dir
         )
-        ch_af_priority = GRAFT_PHENOTYPE.out.ranking.first()
+        ch_af_priority = GRAFT_PHENOTYPE.out.ranking
     } else {
         ch_af_priority = Channel.value(file("${projectDir}/assets/empty.tsv"))
     }
@@ -1113,7 +1113,7 @@ workflow {
             ch_ann_fasta,
             ch_af_priority
         )
-        ch_handoff = PREPARE_ALPHAFOLD_INPUTS.out.handoff.first()
+        ch_handoff = PREPARE_ALPHAFOLD_INPUTS.out.handoff
         ch_rank_curated = ch_af_priority
     } else {
         ch_handoff = Channel.value(file("${projectDir}/assets/empty.tsv"))
