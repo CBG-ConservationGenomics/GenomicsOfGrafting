@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""HTML heatmaps of the characterized genes, one panel per expression experiment.
+
+Color is log2(CPM + 1), scaled within that experiment. CPM uses the whole
+count matrix as the library size. A locus absent from the matrix is left
+blank rather than drawn as zero.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from pathlib import Path
+
+from expression_common import locus_key, read_tsv
+from write_summary_pages import esc, mix, page, refresh_report_nav, style_for
+
+
+_EXTRA = """
+<style>
+  table.expr th.sample { font-size: 0.72rem; min-width: 4.4rem; }
+  table.expr th.sample small, table.expr th.gene small {
+    display: block; font-weight: 400; color: var(--muted);
+    text-transform: none; letter-spacing: 0; font-size: 0.68rem;
+  }
+  table.expr th.gene { text-align: left; white-space: nowrap; }
+  table.expr td { text-align: center; font-variant-numeric: tabular-nums; min-width: 3.2rem; }
+  table.expr td.missing { background: #f4ecdc; color: #b7ad9f; }
+</style>
+"""
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--counts", required=True)
+    parser.add_argument("--samples", required=True)
+    parser.add_argument("--targets", required=True)
+    parser.add_argument("--plan", default="")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--report-dir", default="", help="Curated report directory; its nav gains an Expression link")
+    return parser.parse_args()
+
+
+def load_counts(path: str) -> tuple[dict[str, dict[str, float]], list[str]]:
+    rows = read_tsv(path)
+    if not rows:
+        return {}, []
+    samples = [key for key in rows[0] if key and key not in {"gene_id", "gene", "locus_id"}]
+    matrix: dict[str, dict[str, float]] = {}
+    for row in rows:
+        gene = (row.get("gene_id") or row.get("gene") or row.get("locus_id") or "").strip()
+        key = locus_key(gene)
+        if not key:
+            continue
+        bucket = matrix.setdefault(key, {})
+        for sample in samples:
+            try:
+                value = float(row.get(sample) or 0)
+            except ValueError:
+                value = 0.0
+            if value < 0 or math.isnan(value):
+                value = 0.0
+            bucket[sample] = bucket.get(sample, 0.0) + value
+    return matrix, samples
+
+
+def log2_cpm(count: float, library: float) -> float | None:
+    if library <= 0:
+        return None
+    return math.log2(count / library * 1_000_000 + 1)
+
+
+def experiments(
+    counts: dict[str, dict[str, float]],
+    samples: list[str],
+    sheet: list[dict],
+    targets: list[dict],
+    plan: list[dict],
+) -> list[dict]:
+    by_sample = {row.get("sample") or "": row for row in sheet}
+    grouped: dict[str, list[str]] = {}
+    for sample in samples:
+        meta = by_sample.get(sample, {})
+        study = (meta.get("study_id") or "").strip() or "unassigned"
+        grouped.setdefault(study, []).append(sample)
+    plan_by = {row.get("study_id") or "": row for row in plan}
+    order = [row.get("study_id") or "" for row in plan if (row.get("study_id") or "") in grouped]
+    for study in grouped:
+        if study not in order:
+            order.append(study)
+    panels = []
+    for study in order:
+        cols = grouped[study]
+        species = []
+        for sample in cols:
+            species_id = (by_sample.get(sample, {}).get("species_id") or "").strip()
+            if species_id and species_id not in species:
+                species.append(species_id)
+        libraries = []
+        for sample in cols:
+            libraries.append(sum(row.get(sample, 0.0) for row in counts.values()))
+        genes = []
+        for target in targets:
+            key = locus_key(target.get("locus_id") or "")
+            target_species = (target.get("species_id") or "").strip()
+            measured = bool(key) and key in counts
+            if species:
+                if target_species in species:
+                    genes.append(target)
+            elif measured:
+                genes.append(target)
+        genes.sort(key=lambda target: ((target.get("gene") or "").lower(), target.get("locus_id") or ""))
+        info = plan_by.get(study, {})
+        panels.append(
+            {
+                "study_id": study,
+                "citation": info.get("citation") or study,
+                "sampling": info.get("sampling") or "",
+                "samples": cols,
+                "meta": [by_sample.get(sample, {}) for sample in cols],
+                "libraries": libraries,
+                "genes": genes,
+            }
+        )
+    return panels
+
+
+def _cell(count: float | None, library: float, low: float, high: float) -> str:
+    if count is None or library <= 0:
+        return '<td class="missing" title="Not in this count matrix">·</td>'
+    value = log2_cpm(count, library)
+    if value is None:
+        return '<td class="missing" title="Not in this count matrix">·</td>'
+    span = high - low
+    fraction = 0.5 if span <= 0 else (value - low) / span
+    color = mix((244, 236, 220), (27, 67, 50), fraction)
+    title = f"log2(CPM+1) {value:.2f}; count {count:.1f}"
+    return f'<td class="heat" style="{style_for(color, fraction)}" title="{esc(title)}">{value:.1f}</td>'
+
+
+def heatmap_html(panel: dict, counts: dict[str, dict[str, float]]) -> str:
+    measured = []
+    for gene in panel["genes"]:
+        key = locus_key(gene.get("locus_id") or "")
+        row = counts.get(key)
+        if not row:
+            continue
+        for sample, library in zip(panel["samples"], panel["libraries"]):
+            value = log2_cpm(row.get(sample, 0.0), library)
+            if value is not None:
+                measured.append(value)
+    low = min(measured) if measured else 0.0
+    high = max(measured) if measured else 1.0
+    headers = []
+    for sample, meta in zip(panel["samples"], panel["meta"]):
+        condition = (meta.get("condition") or "").strip()
+        label = condition or sample
+        headers.append(f'<th class="sample" title="{esc(sample)}">{esc(label)}<small>{esc(sample)}</small></th>')
+    body = []
+    for gene in panel["genes"]:
+        key = locus_key(gene.get("locus_id") or "")
+        row = counts.get(key)
+        name = gene.get("gene") or gene.get("locus_id") or key
+        locus = gene.get("locus_id") or ""
+        cells = []
+        for sample, library in zip(panel["samples"], panel["libraries"]):
+            count = None if row is None else row.get(sample, 0.0)
+            cells.append(_cell(count, library, low, high))
+        body.append(
+            "<tr>"
+            f'<th class="gene" title="{esc(gene.get("Orthogroup") or "")}">{esc(name)}'
+            f"<small>{esc(locus)}</small></th>{''.join(cells)}</tr>"
+        )
+    note = f"{panel['study_id']}"
+    if panel["sampling"]:
+        note += f" · {panel['sampling']}"
+    gene_word = "gene" if len(panel["genes"]) == 1 else "genes"
+    sample_word = "sample" if len(panel["samples"]) == 1 else "samples"
+    note += f" · {len(panel['samples'])} {sample_word} · {len(panel['genes'])} {gene_word} of interest"
+    note += ". Color is log2(CPM + 1), scaled within this experiment. A dot is a locus that was not in the count matrix."
+    table = (
+        '<div class="scroller"><table class="expr">'
+        f"<thead><tr><th>Gene</th>{''.join(headers)}</tr></thead>"
+        f"<tbody>{''.join(body)}</tbody></table></div>"
+    )
+    if not panel["genes"]:
+        table = '<p class="note">None of the characterized genes were found in this count matrix.</p>'
+    return (
+        f'<section class="panel" id="{esc(panel["study_id"])}">'
+        f"<h2>{esc(panel['citation'])}</h2>"
+        f'<p class="note">{esc(note)}</p>{table}</section>'
+    )
+
+
+def render(counts, samples, sheet, targets, plan) -> str:
+    panels = experiments(counts, samples, sheet, targets, plan)
+    shown = sum(1 for panel in panels if panel["genes"])
+    stats = (
+        '<section class="stats">'
+        f"<div class=\"stat\"><b>{len(panels)}</b><span>Experiments</span></div>"
+        f"<div class=\"stat\"><b>{shown}</b><span>With genes of interest</span></div>"
+        f"<div class=\"stat\"><b>{len(targets)}</b><span>Characterized genes</span></div>"
+        f"<div class=\"stat\"><b>{len(samples)}</b><span>Samples</span></div>"
+        "</section>"
+    )
+    if not panels:
+        body = stats + '<section class="panel"><p class="note">No samples were found in the count matrix.</p></section>'
+    else:
+        body = stats + "".join(heatmap_html(panel, counts) for panel in panels)
+    return page(
+        "Expression",
+        "Expression",
+        "Genes of interest in each downloaded experiment. One heatmap per study.",
+        "expression",
+        _EXTRA + body,
+        "log2(CPM + 1) is for display. Differential expression still uses the estimated counts.",
+    )
+
+
+def main() -> None:
+    args = parse_args()
+    counts, samples = load_counts(args.counts)
+    html = render(counts, samples, read_tsv(args.samples), read_tsv(args.targets), read_tsv(args.plan))
+    dest = Path(args.out)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(html)
+    if args.report_dir:
+        report = Path(args.report_dir)
+        report.mkdir(parents=True, exist_ok=True)
+        (report / "expression.html").write_text(html)
+        refresh_report_nav(report)
+    print(f"[expression_heatmap] {dest}")
+
+
+if __name__ == "__main__":
+    main()

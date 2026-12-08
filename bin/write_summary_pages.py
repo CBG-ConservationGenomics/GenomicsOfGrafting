@@ -290,6 +290,7 @@ def nav(active: str) -> str:
         ("structures", "structures.html", "Structures"),
         ("comparisons", "structure_comparisons.html", "Comparisons"),
         ("candidates", "candidates.html", "Candidates"),
+        ("expression", "expression.html", "Expression"),
     ]
     parts = []
     for key, href, label in items:
@@ -301,6 +302,7 @@ def nav(active: str) -> str:
 _REPORT_NAV = (
     ("structure_comparisons.html", "Comparisons"),
     ("candidates.html", "Candidates"),
+    ("expression.html", "Expression"),
 )
 
 

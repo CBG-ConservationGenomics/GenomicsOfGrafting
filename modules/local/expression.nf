@@ -1,0 +1,427 @@
+process PREPARE_EXPRESSION_TARGETS {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy'
+
+    input:
+    path crosswalk
+    path families
+
+    output:
+    path "expression_targets.tsv", emit: targets
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_targets.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_targets.py")
+    }
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --crosswalk ${crosswalk} \\
+        --families ${families} \\
+        --out expression_targets.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process PLAN_EXPRESSION_STUDIES {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy'
+
+    input:
+    path targets
+    path catalog
+    path species_yaml
+
+    output:
+    path "study_plan.tsv", emit: plan
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_plan.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_plan.py")
+    }
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --catalog ${catalog} \\
+        --species-yaml ${species_yaml} \\
+        --targets ${targets} \\
+        --use '${params.expression_use}' \\
+        --out study_plan.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process DIFFERENTIAL_EXPRESSION {
+    label 'process_medium'
+    publishDir "${params.outdir}/12_expression", mode: 'copy'
+
+    input:
+    path counts
+    path samples
+    path targets
+
+    output:
+    path "de_results.tsv", emit: results
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_de.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_de.py")
+    }
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --counts ${counts} \\
+        --samples ${samples} \\
+        --targets ${targets} \\
+        --out de_results.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process EXPRESSION_NETWORK {
+    label 'process_medium'
+    publishDir "${params.outdir}/12_expression", mode: 'copy'
+
+    input:
+    path counts
+    path samples
+    path targets
+
+    output:
+    path "network_edges.tsv", emit: edges
+    path "network_modules.tsv", emit: modules
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_network.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_network.py")
+    }
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --counts ${counts} \\
+        --samples ${samples} \\
+        --targets ${targets} \\
+        --min-correlation ${params.expression_min_correlation} \\
+        --min-samples ${params.expression_min_samples} \\
+        --edges network_edges.tsv \\
+        --modules network_modules.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process SCAN_PROMOTERS {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy'
+
+    input:
+    path targets
+    path genome
+    path gff
+
+    output:
+    path "promoter_motifs.tsv", emit: motifs
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_promoters.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_promoters.py")
+    }
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --targets ${targets} \\
+        --genome ${genome} \\
+        --gff ${gff} \\
+        --upstream ${params.expression_upstream} \\
+        --out promoter_motifs.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process RESOLVE_EXPRESSION_RUNS {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy'
+
+    input:
+    path plan
+
+    output:
+    path "sra_runs.tsv", emit: runs
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_runs.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_runs.py")
+    }
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --plan ${plan} \\
+        --studies '${params.expression_studies}' \\
+        --out sra_runs.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process DOWNLOAD_EXPRESSION_READS {
+    tag "${study_id} ${run_accession}"
+    label 'process_medium'
+    maxForks 4
+    publishDir "${params.outdir}/12_expression/reads", mode: 'copy', pattern: "*/*"
+
+    input:
+    tuple val(study_id), val(run_accession), val(fastq_ftp)
+
+    output:
+    tuple val(study_id), val(run_accession), path("${study_id}/${run_accession}"), emit: reads
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_runs.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_runs.py")
+    }
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --download-field '${fastq_ftp}' \\
+        --dest '${study_id}/${run_accession}'
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process WRITE_SAMPLE_MANIFEST {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy'
+
+    input:
+    path runs
+    path plan
+
+    output:
+    path "sample_manifest.generated.tsv", emit: manifest
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_manifest.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_manifest.py")
+    }
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --runs ${runs} \\
+        --plan ${plan} \\
+        --out sample_manifest.generated.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process SALMON_INDEX {
+    label 'process_high'
+    conda "${workflow.projectDir}/../conf/expression.yml"
+    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "salmon_index"
+
+    input:
+    path transcripts
+
+    output:
+    path "salmon_index", emit: index
+    path "versions.yml", emit: versions
+
+    script:
+    """
+    set -euo pipefail
+    salmon index -t ${transcripts} -i salmon_index -k 31 --threads ${task.cpus}
+    salmon --version > versions.yml
+    """
+}
+
+process SALMON_QUANT {
+    tag "${run_accession}"
+    label 'process_high'
+    maxForks 4
+    conda "${workflow.projectDir}/../conf/expression.yml"
+    publishDir "${params.outdir}/12_expression/salmon", mode: 'copy', pattern: "*_quant"
+
+    input:
+    path index
+    tuple val(study_id), val(run_accession), path(readdir)
+
+    output:
+    tuple val(study_id), val(run_accession), path("${run_accession}_quant"), emit: quant
+
+    script:
+    """
+    set -euo pipefail
+    shopt -s nullglob
+    ones=( ${readdir}/*_1.fastq.gz ${readdir}/*_1.fq.gz )
+    twos=( ${readdir}/*_2.fastq.gz ${readdir}/*_2.fq.gz )
+    singles=( ${readdir}/*.fastq.gz ${readdir}/*.fq.gz ${readdir}/*.fastq )
+    if [[ \${#ones[@]} -ge 1 && \${#twos[@]} -ge 1 ]]; then
+        salmon quant -i ${index} -l A -1 "\${ones[@]}" -2 "\${twos[@]}" \\
+            -o ${run_accession}_quant --threads ${task.cpus}
+    elif [[ \${#singles[@]} -ge 1 ]]; then
+        salmon quant -i ${index} -l A -r "\${singles[@]}" \\
+            -o ${run_accession}_quant --threads ${task.cpus}
+    else
+        echo "No FASTQ files in ${readdir}" >&2
+        exit 1
+    fi
+    """
+}
+
+process COLLECT_SALMON_COUNTS {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy'
+
+    input:
+    path quants
+    path manifest
+
+    output:
+    path "salmon_counts.tsv", emit: counts
+    path "salmon_samples.tsv", emit: samples
+    path "salmon_qc.tsv", emit: qc
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_quant.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_quant.py")
+    }
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --quant ${quants} \\
+        --manifest ${manifest} \\
+        --species-id '${params.quant_species}' \\
+        --counts salmon_counts.tsv \\
+        --samples salmon_samples.tsv \\
+        --qc salmon_qc.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process WRITE_EXPRESSION_HEATMAP {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "expression.html"
+
+    input:
+    path counts
+    path samples
+    path targets
+    path plan
+
+    output:
+    path "expression.html", emit: html
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_heatmap.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_heatmap.py")
+    }
+    def outdirText = params.outdir.toString()
+    def reportDir = outdirText.startsWith("/")
+        ? "${outdirText}/11_curated"
+        : "${workflow.launchDir}/${outdirText}/11_curated"
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --counts ${counts} \\
+        --samples ${samples} \\
+        --targets ${targets} \\
+        --plan ${plan} \\
+        --out expression.html \\
+        --report-dir ${reportDir}
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process SUMMARIZE_EXPRESSION {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy'
+
+    input:
+    path targets
+    path plan
+    path de
+    path modules
+    path promoters
+
+    output:
+    path "expression_summary.tsv", emit: summary
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_summary.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_summary.py")
+    }
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --targets ${targets} \\
+        --plan ${plan} \\
+        --de ${de} \\
+        --modules ${modules} \\
+        --promoters ${promoters} \\
+        --out expression_summary.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}

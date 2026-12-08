@@ -1,0 +1,7 @@
+sample	condition	study_id	species_id	reference
+ath_intact_1	intact	melnyk2018	Ath	yes
+ath_intact_2	intact	melnyk2018	Ath	yes
+ath_intact_3	intact	melnyk2018	Ath	yes
+ath_graft_1	grafted	melnyk2018	Ath	
+ath_graft_2	grafted	melnyk2018	Ath	
+ath_graft_3	grafted	melnyk2018	Ath	

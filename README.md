@@ -114,6 +114,9 @@ Secondary entrypoints:
 | `workflows/graft_phenotype.nf` | Evolutionary patterns only (after OrthoFinder exists) |
 | `workflows/alphafold.nf` | GPU folding |
 | `workflows/compare_structures.nf` | Post-AF structure comparison |
+| `workflows/expression.nf` | Public graft-junction RNA-seq: study plan, differential expression, coexpression, promoters |
+
+Expression reads the characterized genes from `gene_id_crosswalk.tsv` and the public junction datasets in `data/graft_junction_rnaseq.tsv`. `--download_reads true` fetches the SRA FASTQs, and `--quantify true` estimates counts with Salmon. See [`docs/expression.md`](docs/expression.md).
 
 ---
 
@@ -441,6 +444,7 @@ Database paths and any of the options above can be set in `conf/server.config.ex
 | `08_alphafold_inputs/` | GPU handoff package (written last; folder number kept) |
 | `09_structure_comparison/` | RMSD, substitutions, superimposed PDBs (after GPU folding) |
 | `11_curated/` | Family report (`index.html`), genome and BUSCO page (`genomes.html`), protein alignments (`protein_alignments.html`), codon alignments (`codon_alignments.html`), AlphaFold viewer (`structures.html`), and copies of the tables |
+| `12_expression/` | Graft-junction study plan, candidate gene targets, expression heatmaps, and other expression results when counts or a genome are provided |
 
 ---
 
@@ -454,6 +458,7 @@ GraftingGeneFamilies/
 │   ├── species.yaml                 # Species, URLs, accessions, BUSCO lineage
 │   ├── local_genomes.example.yaml   # Copy to local_genomes.yaml for files on this machine
 │   ├── environment.yml              # Conda dependencies
+│   ├── expression.yml               # Salmon environment for the expression workflow
 │   ├── hyphy.yml                    # Optional standalone HyPhy env; the pipeline uses environment.yml
 │   ├── server.config.example       # Database paths and run options, loaded by nextflow.config
 │   ├── base.config / hpc.config / gpu.config
@@ -463,6 +468,7 @@ GraftingGeneFamilies/
 ├── workflows/
 │   ├── alphafold.nf                 # GPU folding
 │   ├── compare_structures.nf        # Post-AF comparison
+│   ├── expression.nf                # Public graft-junction expression
 │   └── graft_phenotype.nf           # Standalone evolutionary patterns
 ├── bin/                             # Python helpers (on PATH in Nextflow)
 ├── data/
@@ -471,9 +477,12 @@ GraftingGeneFamilies/
 │   ├── candidate_cds.example.fna    # WOX13, GH9B3, VND7, and PAT1
 │   ├── grafting_candidates.txt      # Your GOI list on the server
 │   ├── graft_outcomes.example.tsv
-│   └── graft_outcomes_11-09-2026.tsv
+│   ├── graft_outcomes_11-09-2026.tsv
+│   ├── graft_junction_rnaseq.tsv    # Public junction RNA-seq catalog
+│   └── expression_samples.example.tsv
 ├── docs/
 │   ├── alphafold_plan.md
+│   ├── expression.md
 │   ├── graft_phenotype.md
 │   └── structure_feature_mapping.md
 └── assets/empty.tsv
