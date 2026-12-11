@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""HTML view of the coexpression neighborhood around the characterized genes.
+"""HTML view of the Spearman neighborhood around the characterized genes.
 
 One study at a time. A characterized gene sits in the center and its strongest
-links are drawn around it. A module view draws the characterized genes in that
-module and the neighbors those links reach. The page stores a capped set of
-the strongest links; network_edges.tsv keeps the full table.
+links are drawn around it. A neighborhood view draws the characterized genes in
+one connected component and the neighbors those links reach. These components
+are not WGCNA modules. The page stores a capped set of the strongest links;
+network_edges.tsv keeps the full table.
 """
 
 from __future__ import annotations
@@ -334,7 +335,7 @@ _SCRIPT = r"""
     const current = study();
     if (!current || !genes.length) {
       summary.textContent = focusBox.value === "module"
-        ? "This study has no module with a characterized gene."
+        ? "This study has no Spearman neighborhood with a characterized gene."
         : "No characterized gene was linked in this study.";
       return;
     }
@@ -342,7 +343,7 @@ _SCRIPT = r"""
       const gene = genes[0];
       const total = gene.linkCount === undefined ? gene.links.length : gene.linkCount;
       const shown = Math.min(limit, gene.links.length);
-      let text = labelOf(gene) + " · " + (gene.module || "no module") + " · " + shown + " of " + total + " links";
+      let text = labelOf(gene) + " · neighborhood " + (gene.module || "ungrouped") + " · " + shown + " of " + total + " links";
       if (total > gene.links.length) {
         text += ". This page stores the " + gene.links.length + " strongest.";
       }
@@ -565,7 +566,7 @@ def render(
         f'<div class="stat"><b>{len(built)}</b><span>Studies</span></div>'
         f'<div class="stat"><b>{gene_count}</b><span>Characterized genes</span></div>'
         f'<div class="stat"><b>{edge_count}</b><span>Edges</span></div>'
-        f'<div class="stat"><b>{len(module_names)}</b><span>Modules</span></div>'
+        f'<div class="stat"><b>{len(module_names)}</b><span>Neighborhoods</span></div>'
         "</section>"
     )
     blob = json.dumps(_payload(built, cap), separators=(",", ":")).replace("<", r"\u003c")
@@ -573,7 +574,7 @@ def render(
 <section class="panel">
   <div class="net-controls">
     <label>Study <select id="study"></select></label>
-    <label>Focus <select id="focus"><option value="gene">Gene</option><option value="module">Module</option></select></label>
+    <label>Focus <select id="focus"><option value="gene">Gene</option><option value="module">Neighborhood</option></select></label>
     <label>Which <select id="which"></select></label>
     <label>Strongest links <span class="limit-readout"><input id="limit" type="range" min="1" max="15" value="15"> <span id="limit-value">15</span></span></label>
   </div>
@@ -585,7 +586,7 @@ def render(
   </p>
   <p class="note" id="summary"></p>
   <div class="net-stage"><svg id="net" viewBox="0 0 1000 700" role="img" aria-label="Coexpression neighborhood"></svg></div>
-  <div class="scroller"><table id="links"><thead><tr><th>Characterized gene</th><th>Neighbor</th><th class="num">Correlation</th><th>Module</th></tr></thead><tbody></tbody></table></div>
+  <div class="scroller"><table id="links"><thead><tr><th>Characterized gene</th><th>Neighbor</th><th class="num">Spearman</th><th>Neighborhood</th></tr></thead><tbody></tbody></table></div>
 </section>
 """
     body = (
@@ -598,9 +599,11 @@ def render(
         + _SCRIPT
     )
     return page(
-        "Network",
-        "Network",
-        "Coexpression neighborhood of each characterized gene. One study at a time. Heatmaps are on the Expression page.",
+        "Spearman network",
+        "Spearman network",
+        "Spearman correlation neighborhood of each characterized gene. One study at a time. "
+        "A neighborhood is a connected component of those links. It is not a WGCNA module. "
+        "WGCNA modules are on the WGCNA page. Heatmaps are on the Expression page.",
         "network",
         body,
         f"The page stores the {cap} strongest links for each characterized gene. "

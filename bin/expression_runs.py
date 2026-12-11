@@ -50,12 +50,18 @@ ENA_FIELDS = (
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--plan", required=True, help="study_plan.tsv")
+    parser.add_argument("--plan", default="", help="study_plan.tsv")
     parser.add_argument("--studies", default="", help="Comma-separated study ids. Empty keeps every ready study.")
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--out", default="")
     parser.add_argument("--download-field", default="", help="Semicolon-separated FASTQ URLs to download")
     parser.add_argument("--dest", default="", help="Directory for --download-field")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.download_field:
+        if not args.dest:
+            parser.error("--dest is required with --download-field")
+    elif not args.plan or not args.out:
+        parser.error("--plan and --out are required to resolve the study plan")
+    return args
 
 
 def accession_list(value: str) -> list[str]:
@@ -282,20 +288,111 @@ def fetch(url: str) -> str:
         return response.read().decode("utf-8", "replace")
 
 
+# Outer attempts per scheme. curl --retry 3 still covers its own transient
+# errors inside one attempt; this bound retries the drops curl does not
+# (SSL eof, empty reply, transfer closed) without looping on a dead host.
+DOWNLOAD_ATTEMPTS = 4
+DOWNLOAD_PAUSE_SECONDS = 5
+GZIP_MAGIC = b"\x1f\x8b"
+
+
+def download_candidates(url: str) -> list[str]:
+    """https first, then http and ftp. A refused port 443 can still leave ftp open."""
+    text = (url or "").strip()
+    for prefix in ("https://", "http://", "ftp://"):
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+            break
+    if not text:
+        return []
+    return [f"{scheme}://{text}" for scheme in ("https", "http", "ftp")]
+
+
+def resumable_partial(path: Path) -> bool:
+    """True when an existing partial can be continued with curl -C -.
+
+    A missing file, a zero-byte file, or a .gz that does not start with the
+    gzip magic is not resumable.
+    """
+    if not path.is_file():
+        return False
+    if path.stat().st_size <= 0:
+        return False
+    if path.name.lower().endswith(".gz"):
+        with path.open("rb") as handle:
+            if handle.read(len(GZIP_MAGIC)) != GZIP_MAGIC:
+                return False
+    return True
+
+
+def prepare_partial(path: Path) -> bool:
+    """Delete a zero-byte or corrupt partial. Return whether curl should resume."""
+    if resumable_partial(path):
+        return True
+    if path.exists():
+        path.unlink()
+    return False
+
+
+def curl_download_args(url: str, target: Path, resume: bool) -> list[str]:
+    """curl command for one attempt. -4 avoids an IPv6 route that fails immediately."""
+    command = [
+        "curl",
+        "-4",
+        "-L",
+        "--fail",
+        "--retry",
+        "3",
+        "--retry-delay",
+        "5",
+        "--connect-timeout",
+        "20",
+    ]
+    if resume:
+        command.extend(["-C", "-"])
+    command.extend(["-o", str(target), url])
+    return command
+
+
 def download_fastqs(field: str, dest: str) -> None:
     directory = Path(dest)
     directory.mkdir(parents=True, exist_ok=True)
     urls = https_urls(field)
     if not urls:
         raise SystemExit("No FASTQ URL to download")
+    saved = []
     for url in urls:
         name = url.rstrip("/").split("/")[-1] or "reads.fastq.gz"
         target = directory / name
-        subprocess.run(
-            ["curl", "-L", "--fail", "--retry", "5", "--retry-delay", "10", "-o", str(target), url],
-            check=True,
-        )
-    (directory / "download.txt").write_text("\n".join(urls) + "\n")
+        errors: list[str] = []
+        downloaded = False
+        for candidate in download_candidates(url):
+            for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+                # Keep a non-empty partial so this attempt continues with -C -.
+                resume = prepare_partial(target)
+                result = subprocess.run(
+                    curl_download_args(candidate, target, resume),
+                    capture_output=True,
+                    text=True,
+                )
+                if result.returncode == 0 and resumable_partial(target):
+                    saved.append(candidate)
+                    downloaded = True
+                    break
+                # Drop only a zero-byte or corrupt leftover. A partial gzip stays
+                # for the next attempt of this URL, then for the next scheme.
+                prepare_partial(target)
+                detail = (result.stderr or "").strip().splitlines()
+                errors.append(
+                    f"{candidate}: {detail[-1] if detail else 'exit ' + str(result.returncode)}"
+                )
+                if attempt < DOWNLOAD_ATTEMPTS:
+                    time.sleep(DOWNLOAD_PAUSE_SECONDS)
+            if downloaded:
+                break
+        if not downloaded:
+            raise SystemExit(f"FASTQ download failed for {name}\n" + "\n".join(errors))
+    (directory / "download.txt").write_text("\n".join(saved) + "\n")
 
 
 def main() -> None:

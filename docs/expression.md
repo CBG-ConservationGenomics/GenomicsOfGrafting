@@ -109,9 +109,9 @@ nextflow run workflows/expression.nf -profile hpc,conda \
 
 Counts are normalized by the median-of-ratios size factor. When the sample sheet uses the control classes above, each supported graft contrast is estimated on its own. Otherwise each condition is compared with the intact or control samples inside that study. The test is a two-sided Welch t-test on log2(normalized count + 1), and p-values are adjusted across genes in that contrast. This is a screen of the candidate loci, not a substitute for a DESeq2 or edgeR model of a whole experiment.
 
-The network correlates each characterized gene with every other gene in the same count matrix. An edge is kept at absolute Spearman correlation ≥ 0.7 with at least 6 samples (`--expression_min_correlation`, `--expression_min_samples`). Modules are the connected components of that neighborhood.
+The network correlates each characterized gene with every other gene in the same count matrix. An edge is kept at absolute Spearman correlation ≥ 0.7 with at least 6 samples (`--expression_min_correlation`, `--expression_min_samples`). A neighborhood is a connected component of that graph. It is not a WGCNA module.
 
-`12_expression/network.html` draws that table, and the same page is copied to `11_curated/network.html`. Choose one study, then one characterized gene or one module. The characterized gene is in the center and its strongest links are drawn around it. A slider sets how many of those links to show. Positive and negative correlations use different colors. The page stores the 80 strongest links for each characterized gene; `network_edges.tsv` keeps the full list. This page is written from the count matrix and does not wait for `control_class`.
+`12_expression/network.html` draws that table, and the same page is copied to `11_curated/network.html`. The navigation calls it Spearman. Choose one study, then one characterized gene or one neighborhood. The characterized gene is in the center and its strongest links are drawn around it. A slider sets how many of those links to show. Positive and negative correlations use different colors. The page stores the 80 strongest links for each characterized gene; `network_edges.tsv` keeps the full list. This page is written from the count matrix and does not wait for `control_class`.
 
 ## WGCNA
 
@@ -121,7 +121,7 @@ The genes are the expressed genes in that group, after a median-of-ratios size f
 
 When `control_class` is filled (or `condition` already holds one of the graft classes), each module eigengene is correlated with those classes and written to `wgcna_traits.tsv`. When the class is empty, the modules are still written and that table says the correlation waited for the sheet.
 
-`12_expression/wgcna.html` lists the studies that ran, the studies skipped for too few samples, the module of each characterized gene, and the eigengene correlations. The same page is copied to `11_curated/wgcna.html`. The Spearman neighborhood stays on `network.html`. The first WGCNA run builds `conf/wgcna.yml`.
+`12_expression/wgcna.html` lists the studies that ran, the studies skipped for too few samples, the module of each characterized gene, and the eigengene correlations. It also draws each module: the characterized genes and the highest-kME genes, with edges that are the signed adjacency at the soft-threshold power. Grey is left unlinked. `wgcna_edges.tsv` is that edge list. The same page is copied to `11_curated/wgcna.html`. The Spearman neighborhood stays on `network.html`. The first WGCNA run builds `conf/wgcna.yml`.
 
 ## Promoters
 
@@ -133,6 +133,6 @@ The scan takes 1,500 bp upstream of the gene (`--expression_upstream`) on the tr
 
 ## Summary
 
-`12_expression/expression_summary.tsv` has one row per characterized gene. It records how many catalog studies are ready for that species, the contrast with the smallest adjusted p-value, the coexpression module, and the promoter motifs. Columns stay empty when that analysis was not given an input.
+`12_expression/expression_summary.tsv` has one row per characterized gene. It records how many catalog studies are ready for that species, the contrast with the smallest adjusted p-value, the Spearman neighborhood, and the promoter motifs. Columns stay empty when that analysis was not given an input.
 
-`11_curated/candidates.html` reads that file. Each family row shows the strongest contrast, its log2 fold change and adjusted p-value, the coexpression module, and the promoter counts, next to the sequence differences and the structure comparison. Opening the orthogroup lists every characterized gene in the family. The page is rewritten at the end of this workflow when `pair_site_differences.tsv` and the family table are already in the output directory. A structure comparison run after the summary exists reads the same file.
+`11_curated/candidates.html` reads that file. Each family row shows the strongest contrast, its log2 fold change and adjusted p-value, the Spearman neighborhood, and the promoter counts, next to the sequence differences and the structure comparison. Opening the orthogroup lists every characterized gene in the family. The page is rewritten at the end of this workflow when `pair_site_differences.tsv` and the family table are already in the output directory. A structure comparison run after the summary exists reads the same file.

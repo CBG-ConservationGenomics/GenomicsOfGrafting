@@ -3,16 +3,16 @@ process WRITE_CANDIDATE_PAGE {
     publishDir "${params.outdir}/11_curated", mode: 'copy', pattern: '{candidates.html,pair_site_differences.tsv}'
 
     input:
-    path summary
-    path substitutions
-    path alignments
-    path families
-    path divergence
-    path ranking
-    path graft_matrix
-    path species_yaml
-    path expression
-    path sites
+    path summary, stageAs: 'in_structure_summary.tsv'
+    path substitutions, stageAs: 'in_substitutions.tsv'
+    path alignments, stageAs: 'in_alignments.tsv'
+    path families, stageAs: 'in_families.tsv'
+    path divergence, stageAs: 'in_divergence.tsv'
+    path ranking, stageAs: 'in_ranking.tsv'
+    path graft_matrix, stageAs: 'in_graft_outcomes.tsv'
+    path species_yaml, stageAs: 'in_species.yaml'
+    path expression, stageAs: 'in_expression_summary.tsv'
+    path sites, stageAs: 'in_pair_sites.tsv'
 
     output:
     path "candidates.html", emit: html

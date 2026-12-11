@@ -292,7 +292,7 @@ def nav(active: str) -> str:
         ("candidates", "candidates.html", "Candidates"),
         ("expression", "expression.html", "Expression"),
         ("qc", "expression_qc.html", "Read QC"),
-        ("network", "network.html", "Network"),
+        ("network", "network.html", "Spearman"),
         ("wgcna", "wgcna.html", "WGCNA"),
     ]
     parts = []
@@ -307,7 +307,7 @@ _REPORT_NAV = (
     ("candidates.html", "Candidates"),
     ("expression.html", "Expression"),
     ("expression_qc.html", "Read QC"),
-    ("network.html", "Network"),
+    ("network.html", "Spearman"),
     ("wgcna.html", "WGCNA"),
 )
 

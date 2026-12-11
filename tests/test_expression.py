@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
@@ -257,6 +259,160 @@ class RunResolutionTest(unittest.TestCase):
         self.assertEqual(by_study["smallrna"]["fastq_ftp"], "")
         self.assertEqual(by_study["liu2025"]["status"], "not_ready")
 
+    def test_a_fastq_download_does_not_need_the_study_plan(self) -> None:
+        argv = sys.argv
+        sys.argv = [
+            "expression_runs.py",
+            "--download-field",
+            "https://example.test/SRR6312327_1.fastq.gz;https://example.test/SRR6312327_2.fastq.gz",
+            "--dest",
+            "melnyk2018/SRR6312327",
+        ]
+        try:
+            args = expression_runs.parse_args()
+        finally:
+            sys.argv = argv
+        self.assertEqual(args.plan, "")
+        self.assertEqual(args.out, "")
+        self.assertEqual(args.dest, "melnyk2018/SRR6312327")
+        self.assertEqual(len(expression_runs.https_urls(args.download_field)), 2)
+        candidates = expression_runs.download_candidates(expression_runs.https_urls(args.download_field)[0])
+        self.assertEqual(
+            candidates,
+            [
+                "https://example.test/SRR6312327_1.fastq.gz",
+                "http://example.test/SRR6312327_1.fastq.gz",
+                "ftp://example.test/SRR6312327_1.fastq.gz",
+            ],
+        )
+
+    def test_a_partial_fastq_is_resumed_and_a_bad_partial_is_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            partial = root / "SRR6312353_1.fastq.gz"
+            partial.write_bytes(b"\x1f\x8b" + b"\x00" * 32)
+            empty = root / "empty.fastq.gz"
+            empty.write_bytes(b"")
+            corrupt = root / "corrupt.fastq.gz"
+            corrupt.write_bytes(b"<html>not a gzip</html>")
+            missing = root / "missing.fastq.gz"
+
+            self.assertTrue(expression_runs.resumable_partial(partial))
+            self.assertTrue(expression_runs.prepare_partial(partial))
+            self.assertEqual(partial.stat().st_size, 34)
+
+            self.assertFalse(expression_runs.resumable_partial(empty))
+            self.assertFalse(expression_runs.prepare_partial(empty))
+            self.assertFalse(empty.exists())
+
+            self.assertFalse(expression_runs.resumable_partial(corrupt))
+            self.assertFalse(expression_runs.prepare_partial(corrupt))
+            self.assertFalse(corrupt.exists())
+            self.assertFalse(expression_runs.prepare_partial(missing))
+
+            resumed = expression_runs.curl_download_args("ftp://ftp.sra.ebi.ac.uk/vol1/SRR6312353_1.fastq.gz", partial, True)
+            fresh = expression_runs.curl_download_args("https://ftp.sra.ebi.ac.uk/vol1/SRR6312353_1.fastq.gz", partial, False)
+        self.assertEqual(resumed[resumed.index("-C") + 1], "-")
+        self.assertNotIn("-C", fresh)
+        self.assertEqual(resumed[:10], fresh[:10])
+        self.assertEqual(
+            fresh[:10],
+            ["curl", "-4", "-L", "--fail", "--retry", "3", "--retry-delay", "5", "--connect-timeout", "20"],
+        )
+
+    def test_download_retries_one_url_and_keeps_the_partial(self) -> None:
+        calls = []
+
+        def fake_run(argv, capture_output=False, text=False):
+            target = Path(argv[argv.index("-o") + 1])
+            calls.append((argv[-1], "-C" in argv, target.stat().st_size if target.exists() else 0))
+            if len(calls) == 1:
+                target.write_bytes(b"\x1f\x8b" + b"A" * 64)
+                return SimpleNamespace(
+                    returncode=18,
+                    stderr="curl: (18) transfer closed with 602788549 bytes remaining to read\n",
+                )
+            if "-C" not in argv or not target.exists() or target.stat().st_size == 0:
+                return SimpleNamespace(returncode=1, stderr="partial was discarded\n")
+            target.write_bytes(b"\x1f\x8b" + b"A" * 128)
+            return SimpleNamespace(returncode=0, stderr="")
+
+        field = "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR631/003/SRR6312353/SRR6312353_1.fastq.gz"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(expression_runs.time, "sleep"), patch.object(
+            expression_runs.subprocess, "run", side_effect=fake_run
+        ):
+            expression_runs.download_fastqs(field, tmp)
+            saved = Path(tmp) / "SRR6312353_1.fastq.gz"
+            self.assertGreater(saved.stat().st_size, 0)
+            self.assertTrue(saved.read_bytes().startswith(b"\x1f\x8b"))
+            note = (Path(tmp) / "download.txt").read_text()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0][0].startswith("https://"))
+        self.assertFalse(calls[0][1])
+        self.assertEqual(calls[1][0], calls[0][0])
+        self.assertTrue(calls[1][1])
+        self.assertGreater(calls[1][2], 0)
+        self.assertTrue(note.startswith("https://"))
+        self.assertNotIn("http://", note)
+
+    def test_download_drops_a_corrupt_partial_before_retrying(self) -> None:
+        calls = []
+
+        def fake_run(argv, capture_output=False, text=False):
+            target = Path(argv[argv.index("-o") + 1])
+            calls.append(("-C" in argv, target.stat().st_size if target.exists() else 0))
+            if len(calls) == 1:
+                target.write_bytes(b"")
+                return SimpleNamespace(returncode=52, stderr="curl: (52) Empty reply from server\n")
+            if len(calls) == 2:
+                target.write_bytes(b"<html>not a gzip</html>")
+                return SimpleNamespace(returncode=56, stderr="curl: (56) OpenSSL SSL_read: unexpected eof while reading\n")
+            if "-C" in argv or (target.exists() and target.stat().st_size > 0):
+                return SimpleNamespace(returncode=1, stderr="kept a bad partial\n")
+            target.write_bytes(b"\x1f\x8b" + b"ok")
+            return SimpleNamespace(returncode=0, stderr="")
+
+        field = "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR631/003/SRR6312353/SRR6312353_1.fastq.gz"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(expression_runs.time, "sleep"), patch.object(
+            expression_runs.subprocess, "run", side_effect=fake_run
+        ):
+            expression_runs.download_fastqs(field, tmp)
+            saved = (Path(tmp) / "SRR6312353_1.fastq.gz").read_bytes()
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[1], (False, 0))
+        self.assertEqual(calls[2], (False, 0))
+        self.assertTrue(saved.startswith(b"\x1f\x8b"))
+
+    def test_download_stops_after_a_few_attempts_per_scheme(self) -> None:
+        calls = []
+
+        def fake_run(argv, capture_output=False, text=False):
+            target = Path(argv[argv.index("-o") + 1])
+            size = target.stat().st_size if target.exists() else 0
+            calls.append((argv[-1], "-C" in argv, size))
+            target.write_bytes(b"\x1f\x8b" + b"B" * 40)
+            return SimpleNamespace(returncode=18, stderr="curl: (18) transfer closed\n")
+
+        field = "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR631/003/SRR6312353/SRR6312353_1.fastq.gz"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(expression_runs.time, "sleep") as slept, patch.object(
+            expression_runs.subprocess, "run", side_effect=fake_run
+        ):
+            with self.assertRaises(SystemExit):
+                expression_runs.download_fastqs(field, tmp)
+            partial = Path(tmp) / "SRR6312353_1.fastq.gz"
+            self.assertTrue(partial.is_file())
+            self.assertTrue(partial.read_bytes().startswith(b"\x1f\x8b"))
+        attempts = expression_runs.DOWNLOAD_ATTEMPTS
+        urls = [item[0] for item in calls]
+        self.assertEqual(len(calls), attempts * 3)
+        self.assertTrue(all(url.startswith("https://") for url in urls[:attempts]))
+        self.assertTrue(all(url.startswith("http://") for url in urls[attempts : attempts * 2]))
+        self.assertTrue(all(url.startswith("ftp://") for url in urls[attempts * 2 :]))
+        self.assertFalse(calls[0][1])
+        self.assertEqual(calls[0][2], 0)
+        self.assertTrue(all(resume and size > 0 for _url, resume, size in calls[1:]))
+        self.assertEqual(slept.call_count, (attempts - 1) * 3)
+
 
 class ContrastTest(unittest.TestCase):
     def test_named_graft_contrasts_stay_separate(self) -> None:
@@ -484,6 +640,9 @@ class NetworkViewTest(unittest.TestCase):
         self.assertEqual(sly["links"][0]["r"], -0.88)
         self.assertIn('href="network.html" aria-current="page"', html)
         self.assertIn("Positive correlation", html)
+        self.assertIn("Spearman network", html)
+        self.assertIn("not a WGCNA module", html)
+        self.assertIn(">Neighborhood</option>", html)
         self.assertIn('id="limit"', html)
 
     def test_empty_tables_still_render(self) -> None:
@@ -634,7 +793,8 @@ class WgcnaGateTest(unittest.TestCase):
                 traits=[{"module": "", "control_class": "", "correlation": "", "pvalue": "", "n_samples": "16", "note": expression_wgcna.WAIT_NOTE}],
             )
             targets = [{"gene": "WOX4", "species_id": "Ath", "locus_id": "AT1G01010"}]
-            modules, eigengenes, power_rows, traits = expression_wgcna.assemble(groups, str(results), targets)
+            modules, eigengenes, power_rows, traits, links = expression_wgcna.assemble(groups, str(results), targets)
+            self.assertEqual(links, [])
             by_gene = {(row["study_id"], row["gene_id"]): row for row in modules}
             self.assertEqual(by_gene[("melnyk2018", "AT1G01010")]["is_target"], "yes")
             self.assertEqual(by_gene[("melnyk2018", "AT1G01010")]["module"], "turquoise")
@@ -651,6 +811,9 @@ class WgcnaGateTest(unittest.TestCase):
             self.assertIn("WOX4", html)
             self.assertIn("turquoise", html)
             self.assertIn("0.500", html)
+            self.assertIn("signed adjacency", html)
+            self.assertIn('id="wgcna-net"', html)
+            self.assertIn("The Spearman neighborhood stays on the Spearman page.", html)
             self.assertIn(expression_wgcna.WAIT_NOTE, html)
             self.assertIn('href="wgcna.html" aria-current="page"', html)
             self.assertIn('href="network.html"', html)
@@ -693,6 +856,35 @@ class WgcnaGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(SystemExit):
                 expression_wgcna.assemble(groups, tmp, [])
+
+    def test_module_edges_use_signed_adjacency_and_skip_grey(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            samples = [f"s{i}" for i in range(6)]
+            rows = []
+            for gene, base in (("HUB1", 10), ("HUB2", 10), ("LONE", 3), ("GREY1", 1)):
+                row = {"gene_id": gene}
+                for index, sample in enumerate(samples):
+                    if gene == "LONE":
+                        row[sample] = base + (index % 2)
+                    elif gene == "GREY1":
+                        row[sample] = base + index
+                    else:
+                        row[sample] = base * (index + 1)
+                rows.append(row)
+            common.write_tsv(directory / "matrix.tsv", rows, ["gene_id", *samples])
+            membership = [
+                {"study_id": "melnyk2018", "species_id": "Ath", "gene_id": "HUB1", "module": "turquoise", "kME": "0.9", "is_target": "yes"},
+                {"study_id": "melnyk2018", "species_id": "Ath", "gene_id": "HUB2", "module": "turquoise", "kME": "0.8", "is_target": "no"},
+                {"study_id": "melnyk2018", "species_id": "Ath", "gene_id": "LONE", "module": "turquoise", "kME": "0.1", "is_target": "no"},
+                {"study_id": "melnyk2018", "species_id": "Ath", "gene_id": "GREY1", "module": "grey", "kME": "0.2", "is_target": "yes"},
+            ]
+            links = expression_wgcna.module_edges(directory, membership, "6")
+            pairs = {(row["gene_a"], row["gene_b"]) for row in links}
+            self.assertIn(("HUB1", "HUB2"), pairs)
+            self.assertTrue(all(row["module"] == "turquoise" for row in links))
+            self.assertNotIn("grey", {row["module"] for row in links})
+            self.assertNotIn("GREY1", {gene for row in links for gene in (row["gene_a"], row["gene_b"])})
 
     def test_r_script_uses_the_same_wait_sentence(self) -> None:
         text = (ROOT / "bin" / "expression_wgcna.R").read_text()

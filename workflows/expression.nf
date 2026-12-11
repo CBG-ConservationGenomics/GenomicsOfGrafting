@@ -25,25 +25,6 @@ nextflow.enable.dsl = 2
  *     --outdir test_out03
  */
 
-include { PREPARE_EXPRESSION_TARGETS } from '../modules/local/expression'
-include { PLAN_EXPRESSION_STUDIES   } from '../modules/local/expression'
-include { DIFFERENTIAL_EXPRESSION   } from '../modules/local/expression'
-include { EXPRESSION_NETWORK        } from '../modules/local/expression'
-include { SCAN_PROMOTERS            } from '../modules/local/expression'
-include { SUMMARIZE_EXPRESSION      } from '../modules/local/expression'
-include { RESOLVE_EXPRESSION_RUNS   } from '../modules/local/expression'
-include { DOWNLOAD_EXPRESSION_READS } from '../modules/local/expression'
-include { FASTQC_EXPRESSION         } from '../modules/local/expression'
-include { MULTIQC_EXPRESSION        } from '../modules/local/expression'
-include { WRITE_SAMPLE_MANIFEST     } from '../modules/local/expression'
-include { SALMON_INDEX              } from '../modules/local/expression'
-include { SALMON_QUANT              } from '../modules/local/expression'
-include { COLLECT_SALMON_COUNTS     } from '../modules/local/expression'
-include { WRITE_EXPRESSION_HEATMAP  } from '../modules/local/expression'
-include { WRITE_EXPRESSION_NETWORK  } from '../modules/local/expression'
-include { WGCNA_EXPRESSION          } from '../modules/local/expression'
-include { WRITE_CANDIDATE_PAGE      } from '../modules/local/write_candidate_page'
-
 params.catalog                      = null
 params.species_yaml                 = null
 params.crosswalk                    = null
@@ -64,6 +45,25 @@ params.quantify                     = false
 params.transcripts                  = null
 params.quant_species                = ''
 params.sample_manifest              = null
+
+include { PREPARE_EXPRESSION_TARGETS } from '../modules/local/expression'
+include { PLAN_EXPRESSION_STUDIES   } from '../modules/local/expression'
+include { DIFFERENTIAL_EXPRESSION   } from '../modules/local/expression'
+include { EXPRESSION_NETWORK        } from '../modules/local/expression'
+include { SCAN_PROMOTERS            } from '../modules/local/expression'
+include { SUMMARIZE_EXPRESSION      } from '../modules/local/expression'
+include { RESOLVE_EXPRESSION_RUNS   } from '../modules/local/expression'
+include { DOWNLOAD_EXPRESSION_READS } from '../modules/local/expression'
+include { FASTQC_EXPRESSION         } from '../modules/local/expression'
+include { MULTIQC_EXPRESSION        } from '../modules/local/expression'
+include { WRITE_SAMPLE_MANIFEST     } from '../modules/local/expression'
+include { SALMON_INDEX              } from '../modules/local/expression'
+include { SALMON_QUANT              } from '../modules/local/expression'
+include { COLLECT_SALMON_COUNTS     } from '../modules/local/expression'
+include { WRITE_EXPRESSION_HEATMAP  } from '../modules/local/expression'
+include { WRITE_EXPRESSION_NETWORK  } from '../modules/local/expression'
+include { WGCNA_EXPRESSION          } from '../modules/local/expression'
+include { WRITE_CANDIDATE_PAGE      } from '../modules/local/write_candidate_page'
 
 workflow {
     def repoRoot = file("${projectDir}/conf/species.yaml").exists() ? file(projectDir) : file("${projectDir}/..")

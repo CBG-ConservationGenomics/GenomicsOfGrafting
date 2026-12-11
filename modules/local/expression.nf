@@ -282,7 +282,8 @@ process FASTQC_EXPRESSION {
         exit 1
     fi
     mkdir -p ${run_accession}_fastqc
-    fastqc -o ${run_accession}_fastqc -t ${task.cpus} "\${files[@]}"
+    # FastQC 0.13 accepts --outdir/--threads. The short -o flag was dropped.
+    fastqc --outdir ${run_accession}_fastqc --threads ${task.cpus} "\${files[@]}"
     fastqc --version > versions.yml
     """
 }
@@ -513,7 +514,7 @@ process WRITE_EXPRESSION_NETWORK {
 process WGCNA_EXPRESSION {
     label 'process_high'
     conda "${workflow.projectDir}/../conf/wgcna.yml"
-    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "{wgcna_groups.tsv,wgcna_modules.tsv,wgcna_eigengenes.tsv,wgcna_power.tsv,wgcna_traits.tsv,wgcna.html}"
+    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "{wgcna_groups.tsv,wgcna_modules.tsv,wgcna_eigengenes.tsv,wgcna_power.tsv,wgcna_traits.tsv,wgcna_edges.tsv,wgcna.html}"
 
     input:
     path counts
@@ -527,6 +528,7 @@ process WGCNA_EXPRESSION {
     path "wgcna_eigengenes.tsv", emit: eigengenes
     path "wgcna_power.tsv", emit: power
     path "wgcna_traits.tsv", emit: traits
+    path "wgcna_edges.tsv", emit: edges
     path "wgcna.html", emit: html
     path "versions.yml", emit: versions
 
@@ -578,9 +580,9 @@ process SUMMARIZE_EXPRESSION {
     input:
     path targets
     path plan
-    path de
-    path modules
-    path promoters
+    path de, stageAs: 'de_results.tsv'
+    path modules, stageAs: 'network_modules.tsv'
+    path promoters, stageAs: 'promoter_motifs.tsv'
 
     output:
     path "expression_summary.tsv", emit: summary

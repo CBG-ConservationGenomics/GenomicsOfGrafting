@@ -208,7 +208,7 @@ class ReportNavTest(unittest.TestCase):
         self.assertIn('href="candidates.html"', updated)
         self.assertIn(">Candidates</a>", updated)
         self.assertIn('href="network.html"', updated)
-        self.assertIn(">Network</a>", updated)
+        self.assertIn(">Spearman</a>", updated)
         self.assertIn('href="expression_qc.html"', updated)
         self.assertIn(">Read QC</a>", updated)
         self.assertIn('href="wgcna.html"', updated)

@@ -493,7 +493,7 @@ _PAGE = r"""<!DOCTYPE html>
       <a href="candidates.html" aria-current="page">Candidates</a>
       <a href="expression.html">Expression</a>
       <a href="expression_qc.html">Read QC</a>
-      <a href="network.html">Network</a>
+      <a href="network.html">Spearman</a>
       <a href="wgcna.html">WGCNA</a>
     </nav>
   </div>
@@ -518,7 +518,7 @@ _PAGE = r"""<!DOCTYPE html>
       </table>
     </div>
   </section>
-  <p class="note">pair_site_differences.tsv lists every substitution. A row there is pair_control yes only when a failed pair differs and a successful pair that includes one of those species does not. Untested means no successful graft shares a species with the failed pair, so the control could not be applied. Expression is the strongest contrast, the coexpression module, and the promoter counts from expression_summary.tsv. Those cells stay empty until the expression workflow has written that file. Heatmaps are on the Expression page and neighborhoods are on the Network page.</p>
+  <p class="note">pair_site_differences.tsv lists every substitution. A row there is pair_control yes only when a failed pair differs and a successful pair that includes one of those species does not. Untested means no successful graft shares a species with the failed pair, so the control could not be applied. Expression is the strongest contrast, the Spearman neighborhood, and the promoter counts from expression_summary.tsv. Those cells stay empty until the expression workflow has written that file. Heatmaps are on the Expression page, Spearman neighborhoods are on the Spearman page, and WGCNA modules are on the WGCNA page.</p>
 </main>
 <script type="application/json" id="candidate-rows">__ROWS__</script>
 <script>

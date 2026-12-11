@@ -12,6 +12,9 @@ results/
 *.html
 *.svg
 
+# Local preview of the expression report. Not a pipeline result.
+example_report/
+
 # Data dumps / large intermediates
 data/raw/
 data/clean/
