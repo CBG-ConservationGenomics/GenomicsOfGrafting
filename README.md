@@ -23,6 +23,7 @@ Produce:
 - Codon alignments for selection tests  
 - Ranked candidate sites/families associated with graft compatibility  
 - A selective AlphaFold handoff, written last, for structure comparison on a GPU server  
+- Expression of those genes in public graft-junction RNA-seq, kept as a separate workflow  
 
 ---
 
@@ -33,8 +34,8 @@ Produce:
 | Area | What’s in place |
 |------|-----------------|
 | **Engine** | Nextflow DSL2 (`main.nf`), conda env, `hpc` / `slurm` / `gpu` profiles |
-| **Species config** | `conf/species.yaml` — Sly, Nbe, Ath, Cpe (proteins + CDS URLs/accessions). `conf/local_genomes.yaml` maps those ids to files already on the server |
-| **Download** | NCBI Datasets or URL/local; auto-decompress gzip; reject HTML/empty files |
+| **Species config** | `conf/species.yaml` — Sly, Nbe, Ath, and Cpe, plus ten wider-test NCBI assemblies. `conf/local_genomes.yaml` maps ids to files already on the server |
+| **Download** | NCBI Datasets or URL/local; proteins, CDS, GFF, and chromosome FASTA; auto-decompress gzip; reject HTML/empty files |
 | **Protein QC** | Longest isoform; haplotig filters; rename to `Sly\|Genus_species\|origID` + id map |
 | **CDS QC** | Match retained proteins; trim transcript ORFs to protein sequence |
 | **BUSCO gate** | Protein mode (`embryophyta_odb10`); exclude species below Complete % threshold (default 90%) |
@@ -47,6 +48,7 @@ Produce:
 | **Report tables** | Polished family table + wide %ID-by-species |
 | **Evolutionary patterns** | Graft outcomes plus selection, convergence, ancestral reconstruction, divergence, and candidate ranking |
 | **AlphaFold** | Last CPU step: handoff limited to prioritized families; separate GPU ColabFold workflow; CPU structure comparison |
+| **Expression** | Separate workflow. Study plan for public graft-junction RNA-seq, optional SRA download with FastQC/MultiQC, Salmon counts, one heatmap and one Spearman neighborhood per experiment, and WGCNA when a study has at least 15 samples. Promoter motifs use the chromosome FASTA. Pages are copied into the curated report |
 
 ### Run / debug notes so far (HPC)
 
@@ -73,7 +75,7 @@ Produce:
 ```text
 ┌──────────────────────────────── main.nf (CPU / HPC) ─────────────────────────────────┐
 │                                                                                        │
-│  species.yaml ──► DOWNLOAD (protein + CDS + GFF)                                       │
+│  species.yaml ──► DOWNLOAD (protein + CDS + GFF + chromosome FASTA)                    │
 │                      │                                                                 │
 │                      ├─► QC proteins ──► BUSCO gate ──► pass proteomes                 │
 │                      └─► QC CDS (match protein IDs / trim ORFs)                        │
@@ -114,9 +116,9 @@ Secondary entrypoints:
 | `workflows/graft_phenotype.nf` | Evolutionary patterns only (after OrthoFinder exists) |
 | `workflows/alphafold.nf` | GPU folding |
 | `workflows/compare_structures.nf` | Post-AF structure comparison |
-| `workflows/expression.nf` | Public graft-junction RNA-seq: study plan, differential expression, coexpression, promoters |
+| `workflows/expression.nf` | Public graft-junction RNA-seq: study plan, FastQC/MultiQC, Salmon, heatmap, Spearman network, WGCNA, promoters |
 
-Expression reads the characterized genes from `gene_id_crosswalk.tsv` and the public junction datasets in `data/graft_junction_rnaseq.tsv`. `--download_reads true` fetches the SRA FASTQs, and `--quantify true` estimates counts with Salmon. See [`docs/expression.md`](docs/expression.md).
+Expression reads the characterized genes from `gene_id_crosswalk.tsv` and the public junction datasets in `data/graft_junction_rnaseq.tsv`. `--download_reads true` fetches the SRA FASTQs and runs FastQC and MultiQC. `--quantify true` estimates counts with Salmon. The heatmap, Spearman network, Read QC page, and WGCNA page are copied to `11_curated/`. See [`docs/expression.md`](docs/expression.md).
 
 ---
 
@@ -130,6 +132,8 @@ Configured in [`conf/species.yaml`](conf/species.yaml):
 | **Nbe** | *Nicotiana benthamiana* | Niben101 proteins (gzip) | Niben101 transcripts (ORF-trimmed in QC) |
 | **Ath** | *Arabidopsis thaliana* | NCBI `GCF_000001735.4` | NCBI cds_from_genomic |
 | **Cpe** | *Cucurbita pepo* | NCBI `GCF_002806865.2` | NCBI cds_from_genomic |
+
+The same file also lists ten wider-test assemblies from NCBI: Zma, Mes, Cmo, Atr, Mdo, Tba, Jre, Pja, Llu, and Can.
 
 IDs are renamed to:
 
@@ -160,7 +164,7 @@ To read files that are already on the server, copy `conf/local_genomes.example.y
 - Gzip/bzip2 detected by magic bytes and decompressed  
 - Keep longest isoform; optionally drop alt-haplotig proteins (GFF/ID patterns)  
 - Output: `results/01_raw_proteomes/`, `results/02_clean_proteomes/`
-- If `<species>.proteins.faa`, `.cds.fna`, `.gff3`, and `.provenance.tsv` are already in `01_raw_proteomes/`, that species is not downloaded again. `--reuse_downloads false` fetches them again.
+- If `<species>.proteins.faa`, `.cds.fna`, `.gff3`, and `.provenance.tsv` are already in `01_raw_proteomes/`, that species is not downloaded again. The chromosome FASTA is `<species>.genome.fna` in the same folder. When that file is missing, the next run fetches it without repeating the proteome download. `--reuse_downloads false` fetches them again.
 - If `<species>.clean.faa` and `<species>.id_map.tsv` are already in `02_clean_proteomes/`, protein QC is skipped. `--reuse_proteome_qc false` runs it again.
 
 ### 3. CDS QC
@@ -383,6 +387,35 @@ nextflow run workflows/compare_structures.nf -profile hpc,conda \
   --outdir results
 ```
 
+### Graft-junction expression (after the crosswalk exists)
+
+`workflows/expression.nf` is not part of `main.nf`. It reads `gene_id_crosswalk.tsv` and `selected_orthogroups.tsv` from the main run, and the study catalog in `data/graft_junction_rnaseq.tsv`. Studies are never merged. The first command only writes the study plan:
+
+```bash
+nextflow run workflows/expression.nf -profile hpc,conda \
+  --crosswalk test_out8/05_selected_orthogroups/gene_id_crosswalk.tsv \
+  --families test_out8/05_selected_orthogroups/selected_orthogroups.tsv \
+  --outdir test_out8
+```
+
+`12_expression/study_plan.tsv` marks each catalog row `ready`, `no_candidate`, `no_genome`, or `deferred`. To download one ready study and quantify it with Salmon, add the reads and the CDS for that species. The first Salmon run builds a conda environment from `conf/expression.yml`.
+
+```bash
+nextflow run workflows/expression.nf -profile hpc,conda -resume \
+  --crosswalk test_out8/05_selected_orthogroups/gene_id_crosswalk.tsv \
+  --families test_out8/05_selected_orthogroups/selected_orthogroups.tsv \
+  --download_reads true \
+  --expression_studies melnyk2018 \
+  --quantify true \
+  --transcripts test_out8/01_raw_proteomes/Ath.cds.fna \
+  --quant_species Ath \
+  --outdir test_out8
+```
+
+FASTQs go to `12_expression/reads/`. Counts are Salmon `NumReads` summed by locus, in `salmon_counts.tsv`. `expression.html` is one heatmap per experiment: characterized genes by sample, colored by log2(CPM + 1). A dot means that locus was not in the count matrix. `network.html` draws the coexpression neighborhood for the same counts: one study at a time, a characterized gene or module in focus, and a control for how many of the strongest links to show. Both pages are copied to `11_curated/`. When reads are downloaded, FastQC and MultiQC write `expression_qc.html`: reads per sample, and, if Salmon also ran, the percent that mapped. That page is copied to `11_curated/` as well. A count matrix supplied with `--counts` does not invent those FASTQ checks. WGCNA runs in R on each study that has at least 15 samples (`--wgcna_min_samples`), one study at a time, and writes `wgcna.html`. The first WGCNA run builds a conda environment from `conf/wgcna.yml`. A smaller study is skipped and listed. The Spearman network in `network.html` stays in place.
+
+Differential expression runs on those counts only after `control_class` is filled. Copy `sample_manifest.generated.tsv`, set each union or flank sample to `intact`, `wound`, `homograft`, `compatible_heterograft`, or `incompatible_heterograft`, and resume with `--sample_manifest`. Contrasts stay separate. They are not pooled into one graft-versus-control test. The network page does not use that column. Promoter motif counts use `01_raw_proteomes/<species>.genome.fna` and the GFF from that same assembly. When `11_curated/candidates.html` already exists, this workflow rewrites it so each family shows that gene's strongest contrast, coexpression module, and promoter counts beside the sequence differences and the structure comparison. Details are in [`docs/expression.md`](docs/expression.md).
+
 ---
 
 ## Important parameters
@@ -430,7 +463,7 @@ Database paths and any of the options above can be set in `conf/server.config.ex
 
 | Path | Contents |
 |------|----------|
-| `01_raw_proteomes/` | Downloaded proteins, CDS, GFF, and `*.provenance.tsv` |
+| `01_raw_proteomes/` | Downloaded proteins, CDS, GFF, chromosome FASTA (`*.genome.fna`), and `*.provenance.tsv` |
 | `02_clean_proteomes/` | QC’d proteins + id maps |
 | `02_clean_cds/` | QC’d CDS matching proteins |
 | `02b_busco/` | BUSCO summaries + pass/fail gate logs |
@@ -443,8 +476,8 @@ Database paths and any of the options above can be set in `conf/server.config.ex
 | `10_evolutionary_patterns/` | Selection, convergence, ancestral reconstruction, divergence, and ranking (before the handoff) |
 | `08_alphafold_inputs/` | GPU handoff package (written last; folder number kept) |
 | `09_structure_comparison/` | RMSD, substitutions, superimposed PDBs (after GPU folding) |
-| `11_curated/` | Family report (`index.html`), genome and BUSCO page (`genomes.html`), protein alignments (`protein_alignments.html`), codon alignments (`codon_alignments.html`), AlphaFold viewer (`structures.html`), and copies of the tables |
-| `12_expression/` | Graft-junction study plan, candidate gene targets, expression heatmaps, and other expression results when counts or a genome are provided |
+| `11_curated/` | Family report (`index.html`), genomes, protein and codon alignments, structure viewer and comparisons (`structures.html`, `structure_comparisons.html`), candidates (`candidates.html`), and the expression pages (`expression.html`, `expression_qc.html`, `network.html`, `wgcna.html`) |
+| `12_expression/` | Graft-junction study plan, candidate gene targets, expression heatmaps, the coexpression network page, the WGCNA page, and other expression results when counts or a genome are provided |
 
 ---
 
@@ -458,7 +491,8 @@ GraftingGeneFamilies/
 │   ├── species.yaml                 # Species, URLs, accessions, BUSCO lineage
 │   ├── local_genomes.example.yaml   # Copy to local_genomes.yaml for files on this machine
 │   ├── environment.yml              # Conda dependencies
-│   ├── expression.yml               # Salmon environment for the expression workflow
+│   ├── expression.yml               # Salmon, FastQC, and MultiQC for the expression workflow
+│   ├── wgcna.yml                    # R and WGCNA for studies with enough samples
 │   ├── hyphy.yml                    # Optional standalone HyPhy env; the pipeline uses environment.yml
 │   ├── server.config.example       # Database paths and run options, loaded by nextflow.config
 │   ├── base.config / hpc.config / gpu.config
@@ -518,6 +552,7 @@ GraftingGeneFamilies/
 - **AlphaFold handoff last** so evolutionary-pattern ranking can drop low-priority families before anything is staged for the GPU  
 - **AlphaFold split CPU/GPU** so OrthoFinder and folding don’t fight for resources  
 - **Phenotype tests control for phylogeny** (shift branches, partial Mantel, HyPhy foregrounds) rather than raw residue counting  
+- **Expression stays a separate workflow** so a public RNA-seq download stays off the OrthoFinder path. Studies stay separate. WGCNA runs when a study has at least 15 samples
 
 ---
 

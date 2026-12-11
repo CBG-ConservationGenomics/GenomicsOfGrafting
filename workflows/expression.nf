@@ -6,8 +6,9 @@ nextflow.enable.dsl = 2
  *
  * The catalog is data/graft_junction_rnaseq.tsv. Gene ids come from the
  * crosswalk written by main.nf. Differential expression and the coexpression
- * network run when a count matrix and a sample sheet are provided. Promoter
- * motifs run when a genome and its GFF are provided.
+ * network run when a count matrix and a sample sheet are provided. WGCNA
+ * runs on the same matrix, one study at a time, when that study has enough
+ * samples. Promoter motifs use the chromosome FASTA and GFF written by main.nf.
  *
  *   nextflow run workflows/expression.nf -profile hpc,conda \
  *     --crosswalk test_out03/05_selected_orthogroups/gene_id_crosswalk.tsv \
@@ -21,8 +22,6 @@ nextflow.enable.dsl = 2
  *     --families test_out03/05_selected_orthogroups/selected_orthogroups.tsv \
  *     --counts counts.tsv \
  *     --samples data/expression_samples.example.tsv \
- *     --genome Ath.genomic.fna \
- *     --gff test_out03/01_raw_proteomes/Ath.gff3 \
  *     --outdir test_out03
  */
 
@@ -34,11 +33,16 @@ include { SCAN_PROMOTERS            } from '../modules/local/expression'
 include { SUMMARIZE_EXPRESSION      } from '../modules/local/expression'
 include { RESOLVE_EXPRESSION_RUNS   } from '../modules/local/expression'
 include { DOWNLOAD_EXPRESSION_READS } from '../modules/local/expression'
+include { FASTQC_EXPRESSION         } from '../modules/local/expression'
+include { MULTIQC_EXPRESSION        } from '../modules/local/expression'
 include { WRITE_SAMPLE_MANIFEST     } from '../modules/local/expression'
 include { SALMON_INDEX              } from '../modules/local/expression'
 include { SALMON_QUANT              } from '../modules/local/expression'
 include { COLLECT_SALMON_COUNTS     } from '../modules/local/expression'
 include { WRITE_EXPRESSION_HEATMAP  } from '../modules/local/expression'
+include { WRITE_EXPRESSION_NETWORK  } from '../modules/local/expression'
+include { WGCNA_EXPRESSION          } from '../modules/local/expression'
+include { WRITE_CANDIDATE_PAGE      } from '../modules/local/write_candidate_page'
 
 params.catalog                      = null
 params.species_yaml                 = null
@@ -53,6 +57,7 @@ params.expression_use               = 'rna-seq'
 params.expression_upstream          = 1500
 params.expression_min_correlation   = 0.7
 params.expression_min_samples       = 6
+params.wgcna_min_samples            = 15
 params.download_reads               = false
 params.expression_studies           = ''
 params.quantify                     = false
@@ -107,6 +112,7 @@ workflow {
             .set { ch_runs }
         DOWNLOAD_EXPRESSION_READS(ch_runs)
         WRITE_SAMPLE_MANIFEST(ch_run_table, ch_plan)
+        FASTQC_EXPRESSION(DOWNLOAD_EXPRESSION_READS.out.reads)
         if (params.quantify) {
             if (!params.transcripts) {
                 error "Set --transcripts to the transcriptome or CDS FASTA for --quantify"
@@ -122,9 +128,21 @@ workflow {
             )
             quantCounts = COLLECT_SALMON_COUNTS.out.counts
             quantSamples = COLLECT_SALMON_COUNTS.out.samples
+            MULTIQC_EXPRESSION(
+                FASTQC_EXPRESSION.out.reports.collect(),
+                SALMON_QUANT.out.quant.map { study, run, quant -> quant }.collect(),
+            )
+            log.info "Read QC runs FastQC on the downloaded FASTQs and includes the Salmon quant directories."
+        } else {
+            MULTIQC_EXPRESSION(
+                FASTQC_EXPRESSION.out.reports.collect(),
+                Channel.value(empty),
+            )
+            log.info "Read QC runs FastQC on the downloaded FASTQs. Pass --quantify true to add Salmon mapping rates."
         }
     } else {
         log.info "SRA downloads are off. Pass --download_reads true to fetch FASTQs for the ready studies."
+        log.info "No FASTQs to check. FastQC and MultiQC wait for --download_reads true."
         if (params.quantify) {
             error "--quantify needs the downloaded reads. Pass --download_reads true as well."
         }
@@ -139,26 +157,55 @@ workflow {
         WRITE_EXPRESSION_HEATMAP(file(params.counts), file(params.samples), ch_targets, ch_plan)
         ch_de = DIFFERENTIAL_EXPRESSION.out.results
         ch_modules = EXPRESSION_NETWORK.out.modules
+        WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
+        WGCNA_EXPRESSION(file(params.counts), file(params.samples), ch_targets, ch_plan)
+        log.info "WGCNA runs one study at a time when that study has at least ${params.wgcna_min_samples} samples. A smaller study is skipped."
     } else if (quantCounts) {
         DIFFERENTIAL_EXPRESSION(quantCounts, quantSamples, ch_targets)
         EXPRESSION_NETWORK(quantCounts, quantSamples, ch_targets)
         WRITE_EXPRESSION_HEATMAP(quantCounts, quantSamples, ch_targets, ch_plan)
         ch_de = DIFFERENTIAL_EXPRESSION.out.results
         ch_modules = EXPRESSION_NETWORK.out.modules
+        WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
+        WGCNA_EXPRESSION(quantCounts, quantSamples, ch_targets, ch_plan)
         log.info "Contrasts use salmon_counts.tsv. A run is tested only after its control_class is filled in sample_manifest.tsv."
+        log.info "WGCNA runs one study at a time when that study has at least ${params.wgcna_min_samples} samples. A smaller study is skipped."
     } else {
         ch_de = Channel.value(empty)
         ch_modules = Channel.value(empty)
         log.info "No --counts file. Study plan only; differential expression and the network wait for a count matrix."
+        log.info "WGCNA waits for a count matrix."
     }
+    def promoterGenomes = []
+    def promoterGffs = []
     if (params.genome && params.gff) {
-        SCAN_PROMOTERS(ch_targets, file(params.genome), file(params.gff))
-        ch_promoters = SCAN_PROMOTERS.out.motifs
+        promoterGenomes = [file(params.genome)]
+        promoterGffs = [file(params.gff)]
     } else if (params.genome || params.gff) {
         error "Promoter scan needs both --genome and --gff from the same assembly."
     } else {
+        def rawDir = file("${outRoot}/01_raw_proteomes")
+        if (rawDir.isDirectory()) {
+            rawDir.eachFile { item ->
+                if (!item.name.endsWith(".genome.fna") || item.size() == 0) {
+                    return
+                }
+                def species = item.name - ".genome.fna"
+                def gff = file("${rawDir}/${species}.gff3")
+                if (gff.exists() && gff.size() > 0) {
+                    promoterGenomes << item
+                    promoterGffs << gff
+                }
+            }
+        }
+    }
+    if (promoterGenomes) {
+        SCAN_PROMOTERS(ch_targets, promoterGenomes, promoterGffs)
+        ch_promoters = SCAN_PROMOTERS.out.motifs
+        log.info "Promoter motifs use ${promoterGenomes.size()} chromosome FASTA file(s) from the same assemblies as the GFF."
+    } else {
         ch_promoters = Channel.value(empty)
-        log.info "No --genome/--gff. Promoter motifs wait for the assembly that matches the GFF."
+        log.info "No chromosome FASTA in ${outRoot}/01_raw_proteomes. Promoter motifs wait for that download."
     }
 
     SUMMARIZE_EXPRESSION(
@@ -168,6 +215,30 @@ workflow {
         ch_modules,
         ch_promoters,
     )
+
+    def candidateSites = file("${outRoot}/11_curated/pair_site_differences.tsv")
+    def candidateFamilies = file("${outRoot}/07_tables/gene_families_of_interest.tsv")
+    if (candidateSites.exists() && candidateFamilies.exists()) {
+        def present = { String relative ->
+            def candidate = file("${outRoot}/${relative}")
+            candidate.exists() ? candidate : empty
+        }
+        WRITE_CANDIDATE_PAGE(
+            present("09_structure_comparison/structure_comparison_summary.tsv"),
+            empty,
+            empty,
+            candidateFamilies,
+            present("10_evolutionary_patterns/divergence/divergence_vs_phenotype.tsv"),
+            present("10_evolutionary_patterns/graft_candidate_ranking.tsv"),
+            empty,
+            empty,
+            SUMMARIZE_EXPRESSION.out.summary,
+            candidateSites,
+        )
+        log.info "candidates.html reads expression_summary.tsv for each characterized gene."
+    } else {
+        log.info "expression_summary.tsv is ready. candidates.html reads it when the structure comparison page already exists."
+    }
 }
 
 workflow.onComplete {

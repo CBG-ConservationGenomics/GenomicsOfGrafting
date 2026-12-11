@@ -3,9 +3,9 @@
 # (e.g. Solyc*, AT*) so genes-of-interest matching is straightforward.
 #
 # source:
-#   ncbi  - NCBI Datasets (protein + CDS + GFF3)
-#   url   - direct FASTA URLs (fasta_url, cds_url, optional gff_url)
-#   local - fasta_path / cds_path / gff_path
+#   ncbi  - NCBI Datasets (genome + protein + CDS + GFF3 from one assembly)
+#   url   - direct FASTA URLs (fasta_url, cds_url, optional gff_url and genome_url)
+#   local - fasta_path / cds_path / gff_path / genome_path
 #           Prefer conf/local_genomes.yaml for paths on one machine.
 #           Copy conf/local_genomes.example.yaml and leave this file as the
 #           shared species list.
@@ -20,8 +20,9 @@ species:
     fasta_url: "https://solgenomics.net/ftp/tomato_genome/annotation/ITAG4.0_release/ITAG4.0_proteins.fasta"
     cds_url: "https://solgenomics.net/ftp/tomato_genome/annotation/ITAG4.0_release/ITAG4.0_CDS.fasta"
     gff_url: "https://solgenomics.net/ftp/tomato_genome/annotation/ITAG4.0_release/ITAG4.0_gene_models.gff"
+    genome_url: "https://solgenomics.net/ftp/tomato_genome/assembly/build_4.00/S_lycopersicum_chromosomes.4.00.fa.gz"
     busco_lineage: embryophyta_odb10
-    notes: "Tomato ITAG4.0; Solyc locus IDs"
+    notes: "Tomato ITAG4.0; Solyc locus IDs. Chromosomes are SL4.0, the assembly named in the GFF."
 
   - id: Nbe
     genus: Nicotiana
@@ -31,8 +32,9 @@ species:
     # Transcripts include UTRs; QC trims ORFs to match proteins
     cds_url: "https://solgenomics.net/ftp/genomes/Nicotiana_benthamiana/annotation/Niben101/Niben101_annotation.transcripts.fasta.gz"
     gff_url: "https://solgenomics.net/ftp/genomes/Nicotiana_benthamiana/annotation/Niben101/Niben101_annotation.gene_models.gff"
+    genome_url: "https://solgenomics.net/ftp/genomes/Nicotiana_benthamiana/assemblies/Niben.genome.v1.0.1.contigs.fasta.gz"
     busco_lineage: embryophyta_odb10
-    notes: "N. benthamiana Niben101"
+    notes: "N. benthamiana Niben101. Contig FASTA for the Niben101Ctg sequences in the GFF."
 
   - id: Ath
     genus: Arabidopsis

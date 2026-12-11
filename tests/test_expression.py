@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -13,14 +14,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 import expression_common as common  # noqa: E402
 import expression_de  # noqa: E402
 import expression_heatmap  # noqa: E402
+import expression_qc_page  # noqa: E402
 import expression_manifest  # noqa: E402
 import expression_network  # noqa: E402
+import expression_network_view  # noqa: E402
 import expression_quant  # noqa: E402
 import expression_plan  # noqa: E402
 import expression_promoters  # noqa: E402
 import expression_runs  # noqa: E402
 import expression_summary  # noqa: E402
 import expression_targets  # noqa: E402
+import expression_wgcna  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -170,6 +174,35 @@ class PromoterTest(unittest.TestCase):
             )
         motifs = {row["motif"]: int(row["count"]) for row in rows}
         self.assertGreaterEqual(motifs.get("AuxRE", 0), 1)
+
+    def test_one_piece_contig_name_still_matches_the_gff(self) -> None:
+        genome = {"Niben101Ctg00054Ctg001": "A" * 30 + "TGTCTC" + "C" * 80}
+        location = ("Niben101Ctg00054", 80, 100, "+")
+        sequence = expression_promoters.upstream_sequence(genome, location, 1500)
+        self.assertIn("TGTCTC", sequence)
+
+    def test_each_species_uses_its_own_assembly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ath_fa = root / "Ath.genome.fna"
+            ath_gff = root / "Ath.gff3"
+            sly_fa = root / "Sly.genome.fna"
+            sly_gff = root / "Sly.gff3"
+            ath_fa.write_text(">chr1\n" + ("A" * 40) + "TGTCTC" + ("C" * 80) + "\n")
+            ath_gff.write_text("chr1\t.\tgene\t80\t90\t.\t+\t.\tID=AT1G01010\n")
+            sly_fa.write_text(">SL4.0ch01\n" + ("G" * 200) + "\n")
+            sly_gff.write_text("SL4.0ch01\t.\tgene\t50\t80\t.\t+\t.\tID=Solyc01g000010\n")
+            targets = [
+                {"Orthogroup": "OG1", "gene": "ATH", "species_id": "Ath", "locus_id": "AT1G01010"},
+                {"Orthogroup": "OG1", "gene": "SLY", "species_id": "Sly", "locus_id": "Solyc01g000010"},
+            ]
+            pairs = expression_promoters.assembly_pairs(
+                [str(ath_fa), str(sly_fa)],
+                [str(ath_gff), str(sly_gff)],
+            )
+            rows = expression_promoters.scan_assemblies(targets, pairs, 1500)
+        self.assertTrue(any(row["locus_id"] == "AT1G01010" and row["motif"] == "AuxRE" for row in rows))
+        self.assertFalse(any(row["locus_id"] == "Solyc01g000010" and row["motif"] == "AuxRE" for row in rows))
 
 
 class RunResolutionTest(unittest.TestCase):
@@ -347,6 +380,363 @@ class HeatmapTest(unittest.TestCase):
         shown = f"{expression_heatmap.log2_cpm(100.0, library):.1f}"
         self.assertIn(f">{shown}<", html)
         self.assertIn('href="expression.html" aria-current="page"', html)
+        self.assertIn('href="expression_qc.html"', html)
+        self.assertIn('href="network.html"', html)
+
+
+class ReadQcPageTest(unittest.TestCase):
+    def test_wrapper_points_at_the_multiqc_report(self) -> None:
+        html = expression_qc_page.render(expression_qc_page.LOCAL_IFRAME)
+        self.assertIn('src="multiqc_report.html"', html)
+        self.assertIn('href="expression_qc.html" aria-current="page"', html)
+        self.assertIn('href="expression.html"', html)
+        self.assertNotIn("percent_mapped", html)
+        curated = expression_qc_page.render(expression_qc_page.CURATED_IFRAME)
+        self.assertIn('src="../12_expression/multiqc_report.html"', curated)
+
+    def test_report_copy_adds_the_qc_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "11_curated"
+            report.mkdir()
+            (report / "index.html").write_text(
+                '<nav class="nav" aria-label="Summary pages"><a href="index.html">Families</a></nav>'
+            )
+            out = root / "expression_qc.html"
+            argv = sys.argv
+            sys.argv = [
+                "expression_qc_page.py",
+                "--iframe",
+                "multiqc_report.html",
+                "--out",
+                str(out),
+                "--report-dir",
+                str(report),
+            ]
+            try:
+                expression_qc_page.main()
+            finally:
+                sys.argv = argv
+            self.assertIn('src="multiqc_report.html"', out.read_text())
+            copied = (report / "expression_qc.html").read_text()
+            self.assertIn('src="../12_expression/multiqc_report.html"', copied)
+            self.assertIn('href="expression_qc.html"', (report / "index.html").read_text())
+
+
+def _network_payload(html: str) -> dict:
+    marker = 'id="network-data">'
+    start = html.index(marker) + len(marker)
+    end = html.index("</script>", start)
+    return json.loads(html[start:end])
+
+
+class NetworkViewTest(unittest.TestCase):
+    def _rows(self):
+        edges = [
+            {"study_id": "melnyk2018", "species_id": "Ath", "gene_a": "AT1G01010", "gene_b": "AT1G09999", "correlation": "0.9900", "n_samples": "6"},
+            {"study_id": "melnyk2018", "species_id": "Ath", "gene_a": "AT1G01010", "gene_b": "AT1G02020", "correlation": "0.9000", "n_samples": "6"},
+            {"study_id": "melnyk2018", "species_id": "Ath", "gene_a": "AT1G01010", "gene_b": "AT1G00001", "correlation": "0.8000", "n_samples": "6"},
+            {"study_id": "melnyk2018", "species_id": "Ath", "gene_a": "AT1G01010", "gene_b": "AT1G00002", "correlation": "-0.7100", "n_samples": "6"},
+            {"study_id": "melnyk2018", "species_id": "Ath", "gene_a": "AT1G02020", "gene_b": "AT1G09999", "correlation": "0.9500", "n_samples": "6"},
+            {"study_id": "xie2019", "species_id": "Sly", "gene_a": "Solyc01g000010", "gene_b": "Solyc02g000010", "correlation": "-0.8800", "n_samples": "8"},
+        ]
+        modules = [
+            {"study_id": "melnyk2018", "species_id": "Ath", "gene_id": "AT1G01010", "locus_id": "AT1G01010", "module": "M1", "degree": "4", "is_target": "yes"},
+            {"study_id": "melnyk2018", "species_id": "Ath", "gene_id": "AT1G02020", "locus_id": "AT1G02020", "module": "M1", "degree": "1", "is_target": "yes"},
+            {"study_id": "melnyk2018", "species_id": "Ath", "gene_id": "AT1G09999", "locus_id": "", "module": "M1", "degree": "2", "is_target": "no"},
+            {"study_id": "melnyk2018", "species_id": "Ath", "gene_id": "AT1G00030", "locus_id": "AT1G00030", "module": "", "degree": "0", "is_target": "yes"},
+            {"study_id": "xie2019", "species_id": "Sly", "gene_id": "Solyc01g000010", "locus_id": "Solyc01g000010", "module": "M1", "degree": "1", "is_target": "yes"},
+        ]
+        targets = [
+            {"gene": "WOX4", "species_id": "Ath", "locus_id": "AT1G01010"},
+            {"gene": "OTHER", "species_id": "Ath", "locus_id": "AT1G02020"},
+            {"gene": "ALONE", "species_id": "Ath", "locus_id": "AT1G00030"},
+            {"gene": "SLWOX", "species_id": "Sly", "locus_id": "Solyc01g000010"},
+        ]
+        plan = [
+            {"study_id": "melnyk2018", "citation": "Melnyk 2018"},
+            {"study_id": "xie2019", "citation": "Xie 2019"},
+        ]
+        return edges, modules, targets, plan
+
+    def test_each_study_keeps_its_strongest_links(self) -> None:
+        edges, modules, targets, plan = self._rows()
+        html = expression_network_view.render(edges, modules, targets, plan, max_neighbors=2)
+        payload = _network_payload(html)
+        self.assertEqual([item["label"] for item in payload["studies"]], ["Melnyk 2018 · Ath", "Xie 2019 · Sly"])
+        melnyk, xie = payload["studies"]
+        names = [gene["name"] for gene in melnyk["genes"]]
+        self.assertEqual(names, ["ALONE", "OTHER", "WOX4"])
+        self.assertNotIn("SLWOX", names)
+        wox = next(gene for gene in melnyk["genes"] if gene["name"] == "WOX4")
+        self.assertEqual(wox["module"], "M1")
+        self.assertEqual(wox["degree"], 4)
+        self.assertEqual(wox["linkCount"], 4)
+        self.assertEqual([link["r"] for link in wox["links"]], [0.99, 0.9])
+        neighbor = next(link for link in wox["links"] if link["id"] == "AT1G02020")
+        self.assertEqual(neighbor["name"], "OTHER")
+        self.assertTrue(neighbor["target"])
+        alone = next(gene for gene in melnyk["genes"] if gene["name"] == "ALONE")
+        self.assertEqual(alone["links"], [])
+        self.assertEqual(alone["degree"], 0)
+        sly = xie["genes"][0]
+        self.assertEqual(sly["name"], "SLWOX")
+        self.assertEqual(sly["links"][0]["r"], -0.88)
+        self.assertIn('href="network.html" aria-current="page"', html)
+        self.assertIn("Positive correlation", html)
+        self.assertIn('id="limit"', html)
+
+    def test_empty_tables_still_render(self) -> None:
+        html = expression_network_view.render([], [], [], [])
+        self.assertIn("No coexpression edges were written", html)
+        self.assertEqual(_network_payload(html)["studies"], [])
+
+    def test_report_copy_adds_the_network_link(self) -> None:
+        edges, modules, targets, plan = self._rows()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "11_curated"
+            report.mkdir()
+            (report / "index.html").write_text(
+                '<nav class="nav" aria-label="Summary pages"><a href="index.html">Families</a></nav>'
+            )
+            common.write_tsv(root / "edges.tsv", edges, expression_network.EDGE_FIELDS)
+            common.write_tsv(root / "modules.tsv", modules, expression_network.MODULE_FIELDS)
+            common.write_tsv(root / "targets.tsv", targets, ("gene", "species_id", "locus_id"))
+            common.write_tsv(root / "plan.tsv", plan, ("study_id", "citation"))
+            out = root / "network.html"
+            argv = sys.argv
+            sys.argv = [
+                "expression_network_view.py",
+                "--edges",
+                str(root / "edges.tsv"),
+                "--modules",
+                str(root / "modules.tsv"),
+                "--targets",
+                str(root / "targets.tsv"),
+                "--plan",
+                str(root / "plan.tsv"),
+                "--max-neighbors",
+                "2",
+                "--out",
+                str(out),
+                "--report-dir",
+                str(report),
+            ]
+            try:
+                expression_network_view.main()
+            finally:
+                sys.argv = argv
+            self.assertIn("WOX4", out.read_text())
+            copied = (report / "network.html").read_text()
+            self.assertIn("WOX4", copied)
+            self.assertIn('href="network.html"', (report / "index.html").read_text())
+
+
+class WgcnaGateTest(unittest.TestCase):
+    def _matrix(self, directory: Path):
+        ath = [f"ath{i:02d}" for i in range(1, 16)]
+        sly = [f"sly{i:02d}" for i in range(1, 15)]
+        xie = [f"xie{i:02d}" for i in range(1, 6)]
+        samples = ath + sly + xie
+        genes = ["VAR1", "VAR2", "VAR3", "VAR4", "FLAT", "ZERO"]
+        rows = []
+        for gene_index, gene in enumerate(genes):
+            row = {"gene_id": gene}
+            for sample_index, sample in enumerate(samples):
+                if gene == "FLAT":
+                    value = 5
+                elif gene == "ZERO":
+                    value = 0
+                else:
+                    value = 50 + (gene_index + 1) * (sample_index + 1)
+                row[sample] = value
+            rows.append(row)
+        common.write_tsv(directory / "counts.tsv", rows, ["gene_id", *samples])
+        sheet = []
+        for sample in ath:
+            sheet.append({"sample": sample, "study_id": "melnyk2018", "species_id": "Ath", "condition": "grafted"})
+        sheet[0]["control_class"] = "homograft"
+        sheet[1]["condition"] = "intact"
+        for sample in sly:
+            sheet.append({"sample": sample, "study_id": "melnyk2018", "species_id": "Sly", "condition": ""})
+        for sample in xie:
+            sheet.append({"sample": sample, "study_id": "xie2019", "species_id": "Ath", "condition": "intact"})
+        common.write_tsv(
+            directory / "samples.tsv",
+            sheet,
+            ("sample", "condition", "study_id", "species_id", "control_class"),
+        )
+        return directory
+
+    def test_sample_gate_keeps_studies_separate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._matrix(Path(tmp))
+            rows = expression_wgcna.prepare(str(root / "counts.tsv"), str(root / "samples.tsv"), str(root / "prepared"), 15)
+            by = {(row["study_id"], row["species_id"]): row for row in rows}
+            self.assertEqual(set(by), {("melnyk2018", "Ath"), ("melnyk2018", "Sly"), ("xie2019", "Ath")})
+            ath = by[("melnyk2018", "Ath")]
+            self.assertEqual(ath["status"], "run")
+            self.assertEqual(ath["n_samples"], "15")
+            self.assertEqual(ath["n_genes"], "4")
+            self.assertEqual(by[("melnyk2018", "Sly")]["status"], "skipped")
+            self.assertEqual(by[("melnyk2018", "Sly")]["n_samples"], "14")
+            self.assertEqual(by[("melnyk2018", "Sly")]["reason"], "fewer than 15 samples")
+            self.assertEqual(by[("xie2019", "Ath")]["status"], "skipped")
+            self.assertEqual(by[("xie2019", "Ath")]["reason"], "fewer than 15 samples")
+            prepared = root / "prepared" / "groups"
+            run_dirs = [item for item in prepared.iterdir() if item.is_dir()]
+            self.assertEqual(len(run_dirs), 1)
+            matrix = common.read_tsv(run_dirs[0] / "matrix.tsv")
+            self.assertEqual([row["gene_id"] for row in matrix], ["VAR1", "VAR2", "VAR3", "VAR4"])
+            self.assertEqual(len(matrix[0]) - 1, 15)
+            self.assertIn("ath01", matrix[0])
+            self.assertNotIn("sly01", matrix[0])
+            self.assertNotIn("xie01", matrix[0])
+            self.assertLess(float(matrix[0]["ath01"]), 20)
+            classes = {row["sample"]: row["control_class"] for row in common.read_tsv(run_dirs[0] / "samples.tsv")}
+            self.assertEqual(classes["ath01"], "homograft")
+            self.assertEqual(classes["ath02"], "intact")
+            self.assertEqual(classes["ath03"], "")
+
+    def test_lower_cutoff_runs_the_smaller_study(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._matrix(Path(tmp))
+            rows = expression_wgcna.prepare(str(root / "counts.tsv"), str(root / "samples.tsv"), str(root / "prepared"), 5)
+        by = {(row["study_id"], row["species_id"]): row for row in rows}
+        self.assertEqual(by[("xie2019", "Ath")]["status"], "run")
+        self.assertEqual(by[("melnyk2018", "Sly")]["status"], "run")
+
+    def test_assemble_writes_modules_power_and_the_page(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "11_curated"
+            report.mkdir()
+            (report / "index.html").write_text(
+                '<nav class="nav" aria-label="Summary pages"><a href="index.html">Families</a></nav>'
+            )
+            groups = [
+                {"study_id": "melnyk2018", "species_id": "Ath", "n_samples": "15", "min_samples": "15", "n_genes": "4", "status": "run", "reason": ""},
+                {"study_id": "xie2019", "species_id": "Ath", "n_samples": "5", "min_samples": "15", "n_genes": "4", "status": "skipped", "reason": "fewer than 15 samples"},
+                {"study_id": "zhang2020", "species_id": "Sly", "n_samples": "16", "min_samples": "15", "n_genes": "4", "status": "run", "reason": ""},
+            ]
+            results = root / "groups"
+            self._result(
+                results / "melnyk",
+                "melnyk2018",
+                "Ath",
+                traits=[{"module": "turquoise", "control_class": "homograft", "correlation": "0.5", "pvalue": "0.01", "n_samples": "15", "note": ""}],
+            )
+            self._result(
+                results / "zhang",
+                "zhang2020",
+                "Sly",
+                traits=[{"module": "", "control_class": "", "correlation": "", "pvalue": "", "n_samples": "16", "note": expression_wgcna.WAIT_NOTE}],
+            )
+            targets = [{"gene": "WOX4", "species_id": "Ath", "locus_id": "AT1G01010"}]
+            modules, eigengenes, power_rows, traits = expression_wgcna.assemble(groups, str(results), targets)
+            by_gene = {(row["study_id"], row["gene_id"]): row for row in modules}
+            self.assertEqual(by_gene[("melnyk2018", "AT1G01010")]["is_target"], "yes")
+            self.assertEqual(by_gene[("melnyk2018", "AT1G01010")]["module"], "turquoise")
+            self.assertEqual(by_gene[("melnyk2018", "AT1G01010")]["kME"], "0.8")
+            self.assertEqual(by_gene[("melnyk2018", "AT2G00010")]["is_target"], "no")
+            self.assertEqual(power_rows[0]["power"], "6")
+            self.assertEqual(power_rows[1]["power"], "")
+            self.assertEqual(power_rows[1]["power_note"], "fewer than 15 samples")
+            self.assertEqual(traits[0]["correlation"], "0.5")
+            self.assertEqual(eigengenes[0]["eigengene"], "0.2")
+            html = expression_wgcna.render(groups, modules, power_rows, traits, targets, [{"study_id": "melnyk2018", "citation": "Melnyk 2018"}])
+            self.assertIn("Melnyk 2018", html)
+            self.assertIn("fewer than 15 samples", html)
+            self.assertIn("WOX4", html)
+            self.assertIn("turquoise", html)
+            self.assertIn("0.500", html)
+            self.assertIn(expression_wgcna.WAIT_NOTE, html)
+            self.assertIn('href="wgcna.html" aria-current="page"', html)
+            self.assertIn('href="network.html"', html)
+            self.assertIn('href="expression_qc.html"', html)
+            out = root / "out"
+            argv = sys.argv
+            common.write_tsv(root / "groups.tsv", groups, expression_wgcna.GROUP_FIELDS)
+            common.write_tsv(root / "targets.tsv", targets, ("gene", "species_id", "locus_id"))
+            common.write_tsv(root / "plan.tsv", [{"study_id": "melnyk2018", "citation": "Melnyk 2018"}], ("study_id", "citation"))
+            sys.argv = [
+                "expression_wgcna.py",
+                "assemble",
+                "--groups",
+                str(root / "groups.tsv"),
+                "--results",
+                str(results),
+                "--targets",
+                str(root / "targets.tsv"),
+                "--plan",
+                str(root / "plan.tsv"),
+                "--out-dir",
+                str(out),
+                "--report-dir",
+                str(report),
+            ]
+            try:
+                expression_wgcna.main()
+            finally:
+                sys.argv = argv
+            written = common.read_tsv(out / "wgcna_modules.tsv")
+            self.assertEqual(written[0]["is_target"], "yes")
+            self.assertEqual(list(common.read_tsv(out / "wgcna_power.tsv")[0]), list(expression_wgcna.POWER_FIELDS))
+            self.assertIn('href="wgcna.html"', (report / "index.html").read_text())
+            self.assertIn("WOX4", (report / "wgcna.html").read_text())
+
+    def test_a_ready_group_without_a_result_is_an_error(self) -> None:
+        groups = [
+            {"study_id": "melnyk2018", "species_id": "Ath", "n_samples": "15", "min_samples": "15", "n_genes": "4", "status": "run", "reason": ""},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                expression_wgcna.assemble(groups, tmp, [])
+
+    def test_r_script_uses_the_same_wait_sentence(self) -> None:
+        text = (ROOT / "bin" / "expression_wgcna.R").read_text()
+        self.assertIn(expression_wgcna.WAIT_NOTE, text)
+        self.assertIn(expression_wgcna.ONE_CLASS_NOTE, text)
+        self.assertIn("pickSoftThreshold", text)
+
+    def _result(self, directory: Path, study_id: str, species_id: str, traits: list[dict]) -> None:
+        directory.mkdir(parents=True)
+        common.write_tsv(
+            directory / "meta.tsv",
+            [{"study_id": study_id, "species_id": species_id, "n_samples": "15", "n_genes": "4"}],
+            ("study_id", "species_id", "n_samples", "n_genes"),
+        )
+        common.write_tsv(
+            directory / "membership.tsv",
+            [
+                {"gene_id": "AT1G01010", "module": "turquoise", "kME": "0.8"},
+                {"gene_id": "AT2G00010", "module": "blue", "kME": "0.2"},
+            ],
+            ("gene_id", "module", "kME"),
+        )
+        common.write_tsv(
+            directory / "eigengenes.tsv",
+            [{"sample": "ath01", "module": "turquoise", "eigengene": "0.2"}],
+            ("sample", "module", "eigengene"),
+        )
+        common.write_tsv(
+            directory / "power.tsv",
+            [{
+                "n_samples": "15",
+                "n_genes": "4",
+                "power": "6",
+                "scale_free_r2": "0.82",
+                "mean_connectivity": "3.1",
+                "power_note": "smallest power with signed scale-free R^2 at least 0.80",
+            }],
+            ("n_samples", "n_genes", "power", "scale_free_r2", "mean_connectivity", "power_note"),
+        )
+        common.write_tsv(
+            directory / "traits.tsv",
+            traits,
+            ("module", "control_class", "correlation", "pvalue", "n_samples", "note"),
+        )
 
 
 if __name__ == "__main__":

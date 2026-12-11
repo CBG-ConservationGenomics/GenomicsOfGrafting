@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Report page that shows the MultiQC report inside the shared navigation.
+
+The MultiQC file stays next to the FastQC HTML it links to. The copy under
+11_curated points at that file rather than duplicating the figures.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from write_summary_pages import esc, page, refresh_report_nav
+
+
+LOCAL_IFRAME = "multiqc_report.html"
+CURATED_IFRAME = "../12_expression/multiqc_report.html"
+
+_EXTRA = """
+<style>
+  .wrap { max-width: 1400px; }
+  iframe.mqc {
+    width: 100%; height: 85vh; border: 1px solid var(--line); border-radius: 12px; background: #fff;
+  }
+</style>
+"""
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iframe", default=LOCAL_IFRAME)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--report-dir", default="", help="Curated report directory; its nav gains a Read QC link")
+    return parser.parse_args()
+
+
+def render(iframe: str) -> str:
+    src = iframe or LOCAL_IFRAME
+    body = (
+        _EXTRA
+        + '<section class="panel">'
+        + f'<iframe class="mqc" src="{esc(src)}" title="MultiQC report"></iframe>'
+        + f'<p class="note"><a href="{esc(src)}">Open the MultiQC report directly</a>. '
+        + "Per-sample FastQC pages stay beside that file.</p>"
+        + "</section>"
+    )
+    return page(
+        "Read QC",
+        "Read QC",
+        "FastQC on the downloaded reads, and Salmon when those reads were quantified. MultiQC draws the sample table.",
+        "qc",
+        body,
+        "Mapping rate is Salmon's percent mapped against the transcriptome used for that run.",
+    )
+
+
+def main() -> None:
+    args = parse_args()
+    dest = Path(args.out)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(render(args.iframe))
+    if args.report_dir:
+        report = Path(args.report_dir)
+        report.mkdir(parents=True, exist_ok=True)
+        (report / "expression_qc.html").write_text(render(CURATED_IFRAME))
+        refresh_report_nav(report)
+    print(f"[expression_qc_page] {dest}")
+
+
+if __name__ == "__main__":
+    main()

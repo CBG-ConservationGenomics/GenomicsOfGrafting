@@ -11,6 +11,8 @@ process WRITE_CANDIDATE_PAGE {
     path ranking
     path graft_matrix
     path species_yaml
+    path expression
+    path sites
 
     output:
     path "candidates.html", emit: html
@@ -36,6 +38,8 @@ process WRITE_CANDIDATE_PAGE {
         --ranking ${ranking} \\
         --graft-matrix ${graft_matrix} \\
         --species-yaml ${species_yaml} \\
+        --expression ${expression} \\
+        --sites ${sites} \\
         --out-dir . \\
         --nav-dir '${curated}'
     """

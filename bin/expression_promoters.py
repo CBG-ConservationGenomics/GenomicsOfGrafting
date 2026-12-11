@@ -39,8 +39,8 @@ PROMOTER_FIELDS = (
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--targets", required=True)
-    parser.add_argument("--genome", required=True)
-    parser.add_argument("--gff", required=True)
+    parser.add_argument("--genome", nargs="+", required=True, help="Chromosome FASTA. Species id is taken from <id>.genome.fna")
+    parser.add_argument("--gff", nargs="+", required=True, help="GFF from the same assembly. <id>.gff3 pairs with <id>.genome.fna")
     parser.add_argument("--upstream", type=int, default=1500)
     parser.add_argument("--out", required=True)
     return parser.parse_args()
@@ -106,13 +106,30 @@ def reverse_complement(sequence: str) -> str:
     return sequence.translate(COMPLEMENT)[::-1]
 
 
+def sequence_for(genome: dict[str, str], chrom: str) -> str:
+    """Sequence named in the GFF. A one-piece Niben contig is stored as NameCtg001."""
+    if chrom in genome:
+        return genome[chrom]
+    head = chrom.split()[0]
+    if head in genome:
+        return genome[head]
+    matches = [
+        name
+        for name in genome
+        if name.startswith(chrom) and name[len(chrom):].startswith("Ctg")
+    ]
+    if len(matches) == 1:
+        return genome[matches[0]]
+    return ""
+
+
 def upstream_sequence(
     genome: dict[str, str],
     location: tuple[str, int, int, str],
     window: int,
 ) -> str:
     chrom, start, end, strand = location
-    sequence = genome.get(chrom) or genome.get(chrom.split()[0]) or ""
+    sequence = sequence_for(genome, chrom)
     if not sequence or window < 1:
         return ""
     if strand == "-":
@@ -183,14 +200,43 @@ def scan_promoters(
     return rows
 
 
+def assembly_pairs(genomes: list[str], gffs: list[str]) -> list[tuple[str, str, str]]:
+    """Pair <id>.genome.fna with <id>.gff3. One unnamed pair is kept as given."""
+    gff_by_id = {}
+    for path in gffs:
+        name = Path(path).name
+        if name.endswith(".gff3"):
+            gff_by_id[name[: -len(".gff3")]] = path
+        elif name.endswith(".gff"):
+            gff_by_id[name[: -len(".gff")]] = path
+    pairs = []
+    for genome in genomes:
+        name = Path(genome).name
+        species = name[: -len(".genome.fna")] if name.endswith(".genome.fna") else ""
+        gff = gff_by_id.get(species) if species else None
+        if species and gff:
+            pairs.append((species, genome, gff))
+    if pairs:
+        return pairs
+    if len(genomes) == 1 and len(gffs) == 1:
+        return [("", genomes[0], gffs[0])]
+    return []
+
+
+def scan_assemblies(targets: list[dict], pairs: list[tuple[str, str, str]], window: int) -> list[dict]:
+    rows = []
+    for species, genome, gff in pairs:
+        chosen = targets
+        if species:
+            chosen = [row for row in targets if (row.get("species_id") or "") == species]
+        rows.extend(scan_promoters(chosen, read_fasta(genome), gff_genes(gff), window))
+    return rows
+
+
 def main() -> None:
     args = parse_args()
-    rows = scan_promoters(
-        read_tsv(args.targets),
-        read_fasta(args.genome),
-        gff_genes(args.gff),
-        args.upstream,
-    )
+    pairs = assembly_pairs(args.genome, args.gff)
+    rows = scan_assemblies(read_tsv(args.targets), pairs, args.upstream)
     write_tsv(args.out, rows, PROMOTER_FIELDS)
     print(f"[expression_promoters] {len(rows)} motif hits -> {args.out}")
 

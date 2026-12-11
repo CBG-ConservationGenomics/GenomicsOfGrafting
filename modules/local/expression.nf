@@ -139,8 +139,8 @@ process SCAN_PROMOTERS {
 
     input:
     path targets
-    path genome
-    path gff
+    path genomes
+    path gffs
 
     output:
     path "promoter_motifs.tsv", emit: motifs
@@ -155,8 +155,8 @@ process SCAN_PROMOTERS {
     set -euo pipefail
     python3 ${py} \\
         --targets ${targets} \\
-        --genome ${genome} \\
-        --gff ${gff} \\
+        --genome ${genomes} \\
+        --gff ${gffs} \\
         --upstream ${params.expression_upstream} \\
         --out promoter_motifs.tsv
 
@@ -256,6 +256,87 @@ process WRITE_SAMPLE_MANIFEST {
     "${task.process}":
         python: \$(python3 --version | sed 's/Python //')
     END_VERSIONS
+    """
+}
+
+process FASTQC_EXPRESSION {
+    tag "${run_accession}"
+    label 'process_medium'
+    maxForks 4
+    conda "${workflow.projectDir}/../conf/expression.yml"
+
+    input:
+    tuple val(study_id), val(run_accession), path(readdir)
+
+    output:
+    path "${run_accession}_fastqc", emit: reports
+    path "versions.yml", emit: versions
+
+    script:
+    """
+    set -euo pipefail
+    shopt -s nullglob
+    files=( ${readdir}/*.fastq.gz ${readdir}/*.fq.gz ${readdir}/*.fastq ${readdir}/*.fq )
+    if [[ \${#files[@]} -eq 0 ]]; then
+        echo "No FASTQ files in ${readdir}" >&2
+        exit 1
+    fi
+    mkdir -p ${run_accession}_fastqc
+    fastqc -o ${run_accession}_fastqc -t ${task.cpus} "\${files[@]}"
+    fastqc --version > versions.yml
+    """
+}
+
+process MULTIQC_EXPRESSION {
+    label 'process_low'
+    conda "${workflow.projectDir}/../conf/expression.yml"
+    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "{multiqc_report.html,expression_qc.html,fastqc,fastqc/**,multiqc_data,multiqc_data/**}"
+
+    input:
+    path fastqc_dirs
+    path quant_dirs
+
+    output:
+    path "multiqc_report.html", emit: report
+    path "expression_qc.html", emit: html
+    path "fastqc", emit: fastqc
+    path "multiqc_data", emit: data
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_qc_page.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_qc_page.py")
+    }
+    def outdirText = params.outdir.toString()
+    def reportDir = outdirText.startsWith("/")
+        ? "${outdirText}/11_curated"
+        : "${workflow.launchDir}/${outdirText}/11_curated"
+    """
+    set -euo pipefail
+    shopt -s nullglob
+    mkdir -p fastqc
+    for item in ${fastqc_dirs}; do
+        if [[ -d "\$item" ]]; then
+            cp -a "\$item" "fastqc/\$(basename "\$item")"
+        fi
+    done
+    salmon=()
+    for item in ${quant_dirs}; do
+        if [[ -d "\$item" && -f "\$item/quant.sf" ]]; then
+            salmon+=("\$item")
+        fi
+    done
+    if [[ \${#salmon[@]} -gt 0 ]]; then
+        multiqc fastqc "\${salmon[@]}" --force -o . -n multiqc_report.html
+    else
+        multiqc fastqc --force -o . -n multiqc_report.html
+    fi
+    python3 ${py} \\
+        --iframe multiqc_report.html \\
+        --out expression_qc.html \\
+        --report-dir ${reportDir}
+    multiqc --version > versions.yml
     """
 }
 
@@ -385,6 +466,107 @@ process WRITE_EXPRESSION_HEATMAP {
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
         python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process WRITE_EXPRESSION_NETWORK {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "network.html"
+
+    input:
+    path edges
+    path modules
+    path targets
+    path plan
+
+    output:
+    path "network.html", emit: html
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_network_view.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_network_view.py")
+    }
+    def outdirText = params.outdir.toString()
+    def reportDir = outdirText.startsWith("/")
+        ? "${outdirText}/11_curated"
+        : "${workflow.launchDir}/${outdirText}/11_curated"
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --edges ${edges} \\
+        --modules ${modules} \\
+        --targets ${targets} \\
+        --plan ${plan} \\
+        --out network.html \\
+        --report-dir ${reportDir}
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process WGCNA_EXPRESSION {
+    label 'process_high'
+    conda "${workflow.projectDir}/../conf/wgcna.yml"
+    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "{wgcna_groups.tsv,wgcna_modules.tsv,wgcna_eigengenes.tsv,wgcna_power.tsv,wgcna_traits.tsv,wgcna.html}"
+
+    input:
+    path counts
+    path samples
+    path targets
+    path plan
+
+    output:
+    path "wgcna_groups.tsv", emit: groups
+    path "wgcna_modules.tsv", emit: modules
+    path "wgcna_eigengenes.tsv", emit: eigengenes
+    path "wgcna_power.tsv", emit: power
+    path "wgcna_traits.tsv", emit: traits
+    path "wgcna.html", emit: html
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_wgcna.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_wgcna.py")
+    }
+    def rscript = file("${workflow.projectDir}/bin/expression_wgcna.R")
+    if (!rscript.exists()) {
+        rscript = file("${workflow.projectDir}/../bin/expression_wgcna.R")
+    }
+    def outdirText = params.outdir.toString()
+    def reportDir = outdirText.startsWith("/")
+        ? "${outdirText}/11_curated"
+        : "${workflow.launchDir}/${outdirText}/11_curated"
+    """
+    set -euo pipefail
+    python3 ${py} prepare \\
+        --counts ${counts} \\
+        --samples ${samples} \\
+        --min-samples ${params.wgcna_min_samples} \\
+        --out-dir prepared
+    shopt -s nullglob
+    for dir in prepared/groups/*; do
+        if [[ -d "\$dir" ]]; then
+            Rscript ${rscript} --input "\$dir" --threads ${task.cpus}
+        fi
+    done
+    python3 ${py} assemble \\
+        --groups prepared/wgcna_groups.tsv \\
+        --results prepared/groups \\
+        --targets ${targets} \\
+        --plan ${plan} \\
+        --out-dir . \\
+        --report-dir ${reportDir}
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        r-wgcna: \$(Rscript -e 'suppressPackageStartupMessages(library(WGCNA)); cat(as.character(packageVersion("WGCNA")))')
     END_VERSIONS
     """
 }

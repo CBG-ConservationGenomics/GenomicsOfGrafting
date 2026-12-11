@@ -10,17 +10,20 @@ process DOWNLOAD_PROTEOME {
     tuple val(meta), path("${meta.id}.proteins.faa"), emit: fasta
     tuple val(meta), path("${meta.id}.cds.fna"), emit: cds
     tuple val(meta), path("${meta.id}.gff3"), emit: gff
+    tuple val(meta), path("${meta.id}.genome.fna"), optional: true, emit: genome
     tuple val(meta), path("${meta.id}.provenance.tsv"), emit: provenance
     path "versions.yml", emit: versions
 
     script:
     def accession  = meta.accession ?: ''
-    def fasta_url  = meta.fasta_url ?: ''
-    def cds_url    = meta.cds_url ?: ''
-    def gff_url    = meta.gff_url ?: ''
-    def fasta_path = meta.fasta_path ?: ''
-    def cds_path   = meta.cds_path ?: ''
-    def gff_path   = meta.gff_path ?: ''
+    def fasta_url   = meta.fasta_url ?: ''
+    def cds_url     = meta.cds_url ?: ''
+    def gff_url     = meta.gff_url ?: ''
+    def genome_url  = meta.genome_url ?: ''
+    def fasta_path  = meta.fasta_path ?: ''
+    def cds_path    = meta.cds_path ?: ''
+    def gff_path    = meta.gff_path ?: ''
+    def genome_path = meta.genome_path ?: ''
     """
     set -euo pipefail
 
@@ -76,14 +79,27 @@ process DOWNLOAD_PROTEOME {
     assembly_report=""
     fetch_tool=""
 
+    fetch_genome() {
+        local src="\$1"
+        local dest="\$2"
+        if [ -n "\$src" ]; then
+            stage_file "\$src" "\$dest"
+        fi
+        if [ ! -s "\$dest" ]; then
+            rm -f "\$dest"
+            echo "WARNING: no chromosome FASTA for ${meta.id}" >&2
+        fi
+    }
+
     if [ "${meta.source}" = "ncbi" ]; then
         datasets download genome accession ${accession} \\
-            --include protein,gff3,cds \\
+            --include genome,protein,gff3,cds \\
             --filename ${meta.id}_ncbi.zip
         unzip -q ${meta.id}_ncbi.zip -d ${meta.id}_ncbi
         fa=\$(find ${meta.id}_ncbi -name 'protein.faa' | head -n1)
         cds=\$(find ${meta.id}_ncbi \\( -name 'cds_from_genomic.fna' -o -name '*cds*.fna' -o -name '*cds*.fa' \\) | head -n1)
-        gff=\$(find ${meta.id}_ncbi \\( -name 'genomic.gff' -o -name '*.gff3' -o -name '*.gff' \\) | head -n1)
+        gff=\$(find ${meta.id}_ncbi \\( -name 'genomic.gff' -o -name '*.gff3' -o -name '*.gff' \\) ! -name '*from_genomic*' | head -n1)
+        genome=\$(find ${meta.id}_ncbi -type f \\( -name '*_genomic.fna' -o -name '*_genomic.fna.gz' -o -name 'genomic.fna' -o -name 'genomic.fna.gz' \\) ! -name '*_from_genomic*' | head -n1)
         assembly_report=\$(find ${meta.id}_ncbi -name 'assembly_data_report.jsonl' | head -n1)
         cp "\$fa" ${meta.id}.proteins.faa
         proteins_origin="\$fa"
@@ -104,6 +120,7 @@ process DOWNLOAD_PROTEOME {
         else
             touch ${meta.id}.gff3
         fi
+        fetch_genome "\$genome" ${meta.id}.genome.fna
     elif [ "${meta.source}" = "url" ]; then
         curl -L --fail --retry 3 -o ${meta.id}.proteins.download "${fasta_url}"
         stage_file ${meta.id}.proteins.download ${meta.id}.proteins.faa
@@ -128,6 +145,10 @@ process DOWNLOAD_PROTEOME {
         else
             touch ${meta.id}.gff3
         fi
+        if [ -n "${genome_url}" ] && [ "${genome_url}" != "null" ]; then
+            curl -L --fail --retry 3 -o ${meta.id}.genome.download "${genome_url}"
+            fetch_genome ${meta.id}.genome.download ${meta.id}.genome.fna
+        fi
     elif [ "${meta.source}" = "local" ]; then
         stage_file "${fasta_path}" ${meta.id}.proteins.faa
         proteins_origin="${fasta_path}"
@@ -146,6 +167,9 @@ process DOWNLOAD_PROTEOME {
             gff_requested="${gff_path}"
         else
             touch ${meta.id}.gff3
+        fi
+        if [ -n "${genome_path}" ] && [ -f "${genome_path}" ]; then
+            fetch_genome "${genome_path}" ${meta.id}.genome.fna
         fi
     else
         echo "Unknown source: ${meta.source}" >&2
@@ -175,6 +199,73 @@ process DOWNLOAD_PROTEOME {
         --assembly-report "\$assembly_report" \\
         --tool "\$fetch_tool" \\
         --out ${meta.id}.provenance.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        datasets: \$(datasets version 2>/dev/null | head -n1 || echo 'NA')
+        curl: \$(curl --version | head -n1)
+    END_VERSIONS
+    """
+}
+
+process DOWNLOAD_GENOME {
+    tag "${meta.id}"
+    label 'process_low'
+    publishDir "${params.outdir}/01_raw_proteomes", mode: 'copy', pattern: "*.genome.fna"
+
+    input:
+    val meta
+
+    output:
+    tuple val(meta), path("${meta.id}.genome.fna"), emit: genome
+    path "versions.yml", emit: versions
+
+    script:
+    def accession   = meta.accession ?: ''
+    def genome_url  = meta.genome_url ?: ''
+    def genome_path = meta.genome_path ?: ''
+    """
+    set -euo pipefail
+
+    stage_file() {
+        local src="\$1"
+        local dest="\$2"
+        if [ ! -s "\$src" ]; then
+            echo "ERROR: missing or empty chromosome FASTA: \$src" >&2
+            exit 1
+        fi
+        local magic
+        magic=\$(od -An -tx1 -N2 "\$src" | tr -d ' \\n')
+        if [ "\$magic" = "1f8b" ]; then
+            gzip -dc "\$src" > "\$dest"
+        elif [ "\$magic" = "425a" ]; then
+            bzip2 -dc "\$src" > "\$dest"
+        else
+            cp "\$src" "\$dest"
+        fi
+    }
+
+    if [ "${meta.source}" = "ncbi" ]; then
+        datasets download genome accession ${accession} \\
+            --include genome \\
+            --filename ${meta.id}_genome.zip
+        unzip -q ${meta.id}_genome.zip -d ${meta.id}_genome
+        src=\$(find ${meta.id}_genome -type f \\( -name '*_genomic.fna' -o -name '*_genomic.fna.gz' -o -name 'genomic.fna' -o -name 'genomic.fna.gz' \\) ! -name '*_from_genomic*' | head -n1)
+        stage_file "\$src" ${meta.id}.genome.fna
+    elif [ "${meta.source}" = "url" ]; then
+        curl -L --fail --retry 3 -o ${meta.id}.genome.download "${genome_url}"
+        stage_file ${meta.id}.genome.download ${meta.id}.genome.fna
+    elif [ "${meta.source}" = "local" ]; then
+        stage_file "${genome_path}" ${meta.id}.genome.fna
+    else
+        echo "No chromosome source for ${meta.id}" >&2
+        exit 1
+    fi
+
+    if ! head -n1 ${meta.id}.genome.fna | grep -q '^>'; then
+        echo "ERROR: ${meta.id}.genome.fna does not start with '>'" >&2
+        exit 1
+    fi
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

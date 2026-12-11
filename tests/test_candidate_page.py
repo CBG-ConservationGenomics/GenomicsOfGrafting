@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -129,6 +130,68 @@ class PairControlTest(unittest.TestCase):
             )
             html = (out / "candidates.html").read_text()
         self.assertIn('"beyond": "yes"', html)
+        self.assertIn('"expression": []', html)
+
+    def test_expression_summary_is_listed_on_the_family(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subs = root / "substitutions.tsv"
+            subs.write_text(
+                "Orthogroup\tmsa_column\tsubstitution\treference_id\tortholog_id\tlow_confidence\n"
+                "OG1\t3\tD3V\tAth|Arabidopsis_thaliana|NP_1\tSly|Solanum_lycopersicum|XP_1\tno\n"
+            )
+            families = root / "families.tsv"
+            families.write_text(
+                "Orthogroup\tgenes_of_interest\treference_id\n"
+                "OG1\tGDSL\tAth|Arabidopsis_thaliana|NP_1\n"
+            )
+            sites = root / "pair_site_differences.tsv"
+            sites.write_text(
+                "Orthogroup\tmsa_column\tsubstitution\treference_id\tortholog_id\tlow_confidence\t"
+                "residues\tfailed_pairs_differ\tsuccessful_pairs_differ\tsuccessful_pairs_same\tpair_control\n"
+                "OG1\t3\tD3V\tAth|NP_1\tSly|XP_1\tno\tAth=D;Sly=V\tAth>Sly\t\tAth>Nbe\tyes\n"
+            )
+            expression = root / "expression_summary.tsv"
+            expression.write_text(
+                "Orthogroup\tgene\tspecies_id\tlocus_id\tprotein_id\tn_ready_studies\t"
+                "de_contrast\tde_log2_fold_change\tde_padj\tde_method\tnetwork_module\tnetwork_degree\tpromoter_motifs\n"
+                "OG1\tOTHER\tAth\tAT1G02020\tNP_2\t2\twound_vs_intact\t9\t0.4\twelch\tM2\t1\tG-box:1\n"
+                "OG1\tWOX4\tAth\tAT1G01010\tNP_1\t2\tgraft_vs_intact\t2.5\t0.01\twelch\tM1\t4\tAuxRE:2;W-box:1\n"
+                "OG9\tGONE\tAth\tAT9G00010\tNP_9\t1\tgraft_vs_intact\t1\t0.2\twelch\tM9\t1\t\n"
+            )
+            out = root / "curated"
+            page.build(
+                page.parse_args(
+                    [
+                        "--substitutions",
+                        str(subs),
+                        "--families",
+                        str(families),
+                        "--sites",
+                        str(sites),
+                        "--expression",
+                        str(expression),
+                        "--out-dir",
+                        str(out),
+                    ]
+                )
+            )
+            html = (out / "candidates.html").read_text()
+            written = (out / "pair_site_differences.tsv").read_text()
+        self.assertIn("Ath>Sly", written)
+        self.assertIn("\tyes\n", written)
+        payload = json.loads(html.split('id="candidate-rows">', 1)[1].split("</script>", 1)[0])
+        self.assertEqual([row["og"] for row in payload], ["OG1"])
+        family = payload[0]
+        self.assertEqual(family["de_contrast"], "graft_vs_intact")
+        self.assertEqual(family["de_lfc"], 2.5)
+        self.assertEqual(family["de_padj"], 0.01)
+        self.assertEqual(family["network_module"], "M1; M2")
+        self.assertEqual(family["promoter_motifs"], "AuxRE:2; W-box:1; G-box:1")
+        self.assertEqual([gene["gene"] for gene in family["expression"]], ["WOX4", "OTHER"])
+        self.assertEqual(family["expression"][0]["locus"], "AT1G01010")
+        self.assertIn("expressionText", html)
+        self.assertIn('id="f-expression"', html)
 
 
 class ReportNavTest(unittest.TestCase):
@@ -144,6 +207,12 @@ class ReportNavTest(unittest.TestCase):
         self.assertIn(">Comparisons</a>", updated)
         self.assertIn('href="candidates.html"', updated)
         self.assertIn(">Candidates</a>", updated)
+        self.assertIn('href="network.html"', updated)
+        self.assertIn(">Network</a>", updated)
+        self.assertIn('href="expression_qc.html"', updated)
+        self.assertIn(">Read QC</a>", updated)
+        self.assertIn('href="wgcna.html"', updated)
+        self.assertIn(">WGCNA</a>", updated)
         self.assertIn('href="index.html" aria-current="page"', updated)
         self.assertEqual(pages.ensure_report_nav(updated), updated)
 

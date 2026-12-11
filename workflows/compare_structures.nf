@@ -76,6 +76,8 @@ workflow {
         Channel.value(optional("10_evolutionary_patterns/graft_candidate_ranking.tsv")),
         Channel.fromPath(graftMatrix, checkIfExists: true),
         Channel.fromPath(speciesYaml, checkIfExists: true),
+        Channel.value(optional("12_expression/expression_summary.tsv")),
+        Channel.value(file("${repoRoot}/assets/empty.tsv")),
     )
 }
 

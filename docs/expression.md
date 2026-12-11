@@ -18,9 +18,9 @@ The default run keeps `rna-seq`. Add others with `--expression_use rna-seq,near`
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda \
-  --crosswalk test_out03/05_selected_orthogroups/gene_id_crosswalk.tsv \
-  --families test_out03/05_selected_orthogroups/selected_orthogroups.tsv \
-  --outdir test_out03
+  --crosswalk test_out8/05_selected_orthogroups/gene_id_crosswalk.tsv \
+  --families test_out8/05_selected_orthogroups/selected_orthogroups.tsv \
+  --outdir test_out8
 ```
 
 `12_expression/expression_targets.tsv` is one row per characterized gene. The locus id (`AT1G…`, `Solyc…`) is the id used for counts and promoters. `12_expression/study_plan.tsv` says which catalog rows can be tested in this species set:
@@ -40,11 +40,11 @@ Limit the download to specific studies with `--expression_studies`. Without that
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda \
-  --crosswalk test_out03/05_selected_orthogroups/gene_id_crosswalk.tsv \
-  --families test_out03/05_selected_orthogroups/selected_orthogroups.tsv \
+  --crosswalk test_out8/05_selected_orthogroups/gene_id_crosswalk.tsv \
+  --families test_out8/05_selected_orthogroups/selected_orthogroups.tsv \
   --download_reads true \
   --expression_studies melnyk2018 \
-  --outdir test_out03
+  --outdir test_out8
 ```
 
 `12_expression/sra_runs.tsv` is the run table (`fastq`, `no_fastq`, `skipped_library`, `not_on_ena`, `not_ready`, or `lookup_failed`). FASTQs land in `12_expression/reads/<study_id>/<run>/`. At most four runs download at once. The files are copied out of the work directory, so a study with many paired libraries needs that much free disk twice over until the task work is removed.
@@ -53,36 +53,42 @@ The same step writes `12_expression/sample_manifest.generated.tsv`. Each FASTQ f
 
 ## Quantification
 
-`--quantify true` builds a Salmon index from `--transcripts` and quantifies each downloaded run. The count matrix is the sum of Salmon `NumReads` for transcripts of the same locus. TPM is not passed to the model. The first time this runs it creates a separate conda environment from `conf/expression.yml`.
+`--quantify true` builds a Salmon index from `--transcripts` and quantifies each downloaded run. The count matrix is the sum of Salmon `NumReads` for transcripts of the same locus. TPM is not passed to the model. The first time this runs it creates a separate conda environment from `conf/expression.yml`. FastQC and MultiQC use that same environment.
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda \
-  --crosswalk test_out03/05_selected_orthogroups/gene_id_crosswalk.tsv \
-  --families test_out03/05_selected_orthogroups/selected_orthogroups.tsv \
+  --crosswalk test_out8/05_selected_orthogroups/gene_id_crosswalk.tsv \
+  --families test_out8/05_selected_orthogroups/selected_orthogroups.tsv \
   --download_reads true \
   --expression_studies melnyk2018 \
   --quantify true \
-  --transcripts test_out03/01_raw_proteomes/Ath.cds.fna \
+  --transcripts test_out8/01_raw_proteomes/Ath.cds.fna \
   --quant_species Ath \
-  --outdir test_out03
+  --outdir test_out8
 ```
 
 `salmon_counts.tsv` and `salmon_qc.tsv` are written for every quantified run. Differential expression runs on those counts only for samples whose `control_class` is filled. Copy the generated manifest, fill the class, and pass it back:
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda -resume \
-  --crosswalk test_out03/05_selected_orthogroups/gene_id_crosswalk.tsv \
-  --families test_out03/05_selected_orthogroups/selected_orthogroups.tsv \
+  --crosswalk test_out8/05_selected_orthogroups/gene_id_crosswalk.tsv \
+  --families test_out8/05_selected_orthogroups/selected_orthogroups.tsv \
   --download_reads true \
   --expression_studies melnyk2018 \
   --quantify true \
-  --transcripts test_out03/01_raw_proteomes/Ath.cds.fna \
+  --transcripts test_out8/01_raw_proteomes/Ath.cds.fna \
   --quant_species Ath \
-  --sample_manifest test_out03/12_expression/sample_manifest.tsv \
-  --outdir test_out03
+  --sample_manifest test_out8/12_expression/sample_manifest.tsv \
+  --outdir test_out8
 ```
 
 A curated sheet produces only the contrasts that sheet can support: homograft versus intact, homograft versus a time-matched wound, compatible heterograft versus homograft, and incompatible versus compatible. Those comparisons are not pooled into one graft-versus-control test. A mixed junction quantified against one species' CDS assigns the other partner's reads as well as it can; the mapping rate in `salmon_qc.tsv` is the check, and a combined two-species transcriptome is the reference to use when the partners were sequenced together.
+
+## Read QC
+
+FastQC and MultiQC run after `--download_reads true`, on the FASTQs staged for each run. They do not wait for `control_class`. MultiQC writes `12_expression/multiqc_report.html`, with the per-sample FastQC HTML beside it in `12_expression/fastqc/` so those links still open. `12_expression/expression_qc.html` shows that report inside the shared navigation, and the same wrapper is copied to `11_curated/expression_qc.html`.
+
+With `--quantify true`, MultiQC also reads the Salmon quant directories, so the report includes percent mapped and assigned reads. A run that only passes `--counts` has no FASTQs here, and FastQC is not run.
 
 ## Heatmaps
 
@@ -94,32 +100,39 @@ Provide a count matrix and a sample sheet. Genes are rows, samples are columns, 
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda \
-  --crosswalk test_out03/05_selected_orthogroups/gene_id_crosswalk.tsv \
-  --families test_out03/05_selected_orthogroups/selected_orthogroups.tsv \
+  --crosswalk test_out8/05_selected_orthogroups/gene_id_crosswalk.tsv \
+  --families test_out8/05_selected_orthogroups/selected_orthogroups.tsv \
   --counts counts.tsv \
   --samples data/expression_samples.example.tsv \
-  --outdir test_out03
+  --outdir test_out8
 ```
 
 Counts are normalized by the median-of-ratios size factor. When the sample sheet uses the control classes above, each supported graft contrast is estimated on its own. Otherwise each condition is compared with the intact or control samples inside that study. The test is a two-sided Welch t-test on log2(normalized count + 1), and p-values are adjusted across genes in that contrast. This is a screen of the candidate loci, not a substitute for a DESeq2 or edgeR model of a whole experiment.
 
 The network correlates each characterized gene with every other gene in the same count matrix. An edge is kept at absolute Spearman correlation ≥ 0.7 with at least 6 samples (`--expression_min_correlation`, `--expression_min_samples`). Modules are the connected components of that neighborhood.
 
+`12_expression/network.html` draws that table, and the same page is copied to `11_curated/network.html`. Choose one study, then one characterized gene or one module. The characterized gene is in the center and its strongest links are drawn around it. A slider sets how many of those links to show. Positive and negative correlations use different colors. The page stores the 80 strongest links for each characterized gene; `network_edges.tsv` keeps the full list. This page is written from the count matrix and does not wait for `control_class`.
+
+## WGCNA
+
+WGCNA runs on the same count matrix, one `(study_id, species_id)` group at a time. Samples from different studies or species are not pooled. A group needs at least 15 samples (`--wgcna_min_samples`). A smaller group is written to `12_expression/wgcna_groups.tsv` with status `skipped`, a line is logged, and the workflow continues.
+
+The genes are the expressed genes in that group, after a median-of-ratios size factor and a log2 transform. Genes with near-zero variance are dropped. `pickSoftThreshold` chooses the soft-threshold power inside that dataset, and `wgcna_power.tsv` records the power. `wgcna_modules.tsv` has the module and kME for each kept gene, with `is_target` set on the characterized genes. `wgcna_eigengenes.tsv` has one value per sample and module.
+
+When `control_class` is filled (or `condition` already holds one of the graft classes), each module eigengene is correlated with those classes and written to `wgcna_traits.tsv`. When the class is empty, the modules are still written and that table says the correlation waited for the sheet.
+
+`12_expression/wgcna.html` lists the studies that ran, the studies skipped for too few samples, the module of each characterized gene, and the eigengene correlations. The same page is copied to `11_curated/wgcna.html`. The Spearman neighborhood stays on `network.html`. The first WGCNA run builds `conf/wgcna.yml`.
+
 ## Promoters
 
-The genome FASTA has to be the same assembly as the GFF. The main pipeline stores the GFF and the CDS, not the chromosome sequence. Download that assembly (the accession is already in `conf/species.yaml`) and pass both files:
+The chromosome FASTA is downloaded with the proteome and published as `01_raw_proteomes/<species>.genome.fna`, next to `<species>.gff3`. NCBI species take it from the same Datasets package as the GFF. Tomato and N. benthamiana use the Sol Genomics assemblies named by their gene models. A proteome that was fetched before this file existed is left in place; the next `main.nf -resume` downloads only the chromosome FASTA.
 
-```bash
-nextflow run workflows/expression.nf -profile hpc,conda \
-  --crosswalk test_out03/05_selected_orthogroups/gene_id_crosswalk.tsv \
-  --families test_out03/05_selected_orthogroups/selected_orthogroups.tsv \
-  --genome Ath.genomic.fna \
-  --gff test_out03/01_raw_proteomes/Ath.gff3 \
-  --outdir test_out03
-```
+The expression workflow scans every such pair. A characterized gene is matched to the FASTA of its own species. Pass `--genome` and `--gff` together only when the scan should use a different assembly than the one in `01_raw_proteomes`.
 
 The scan takes 1,500 bp upstream of the gene (`--expression_upstream`) on the transcribed strand. It counts AuxRE (`TGTCTC`), W-box (`TTGACC`), G-box (`CACGTG`), and GCC-box (`GCCGCC`) on both strands. A position written `12-` is on the opposite strand of the oriented promoter.
 
 ## Summary
 
 `12_expression/expression_summary.tsv` has one row per characterized gene. It records how many catalog studies are ready for that species, the contrast with the smallest adjusted p-value, the coexpression module, and the promoter motifs. Columns stay empty when that analysis was not given an input.
+
+`11_curated/candidates.html` reads that file. Each family row shows the strongest contrast, its log2 fold change and adjusted p-value, the coexpression module, and the promoter counts, next to the sequence differences and the structure comparison. Opening the orthogroup lists every characterized gene in the family. The page is rewritten at the end of this workflow when `pair_site_differences.tsv` and the family table are already in the output directory. A structure comparison run after the summary exists reads the same file.

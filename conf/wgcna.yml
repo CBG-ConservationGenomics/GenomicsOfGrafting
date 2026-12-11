@@ -1,0 +1,11 @@
+name: grafting-wgcna
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - python=3.11
+  # WGCNA for workflows/expression.nf. The main grafting environment and
+  # conf/expression.yml stay unchanged. Python here only runs the sample gate.
+  - r-base>=4.3
+  - bioconductor-wgcna>=1.72

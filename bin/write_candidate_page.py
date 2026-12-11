@@ -259,17 +259,55 @@ def structure_by_og(summaries: list[dict]) -> dict[str, dict]:
     return grouped
 
 
+def expression_by_og(rows: list[dict]) -> dict[str, list[dict]]:
+    """Characterized genes on each family, strongest contrast first."""
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        og = (row.get("Orthogroup") or "").strip()
+        if not og:
+            continue
+        grouped[og].append(
+            {
+                "gene": row.get("gene") or "",
+                "species": row.get("species_id") or "",
+                "locus": row.get("locus_id") or "",
+                "ready": int(_number(row.get("n_ready_studies")) or 0),
+                "contrast": row.get("de_contrast") or "",
+                "lfc": _number(row.get("de_log2_fold_change")),
+                "padj": _number(row.get("de_padj")),
+                "module": row.get("network_module") or "",
+                "degree": row.get("network_degree") or "",
+                "motifs": row.get("promoter_motifs") or "",
+            }
+        )
+    for genes in grouped.values():
+        genes.sort(key=lambda gene: (gene["padj"] is None, gene["padj"] if gene["padj"] is not None else 1, gene["gene"]))
+    return grouped
+
+
+def _motif_list(genes: list[dict]) -> str:
+    motifs: list[str] = []
+    for gene in genes:
+        for part in (gene.get("motifs") or "").split(";"):
+            part = part.strip()
+            if part and part not in motifs:
+                motifs.append(part)
+    return "; ".join(motifs)
+
+
 def candidate_records(
     families: dict[str, dict],
     sites: list[dict],
     summaries: list[dict],
     divergence: dict[str, dict],
     ranking: dict[str, dict],
+    expression: dict[str, list[dict]] | None = None,
 ) -> list[dict]:
     by_og: dict[str, list[dict]] = defaultdict(list)
     for site in sites:
         by_og[site["Orthogroup"]].append(site)
     structures = structure_by_og(summaries)
+    expressed = expression or {}
     ogs = list(dict.fromkeys([*families.keys(), *by_og.keys(), *structures.keys()]))
     records = []
     for og in ogs:
@@ -282,6 +320,9 @@ def candidate_records(
         tm_values = shape.get("tm") or []
         rmsd_values = shape.get("rmsd") or []
         rank = ranking.get(og) or {}
+        genes = expressed.get(og) or []
+        with_padj = [gene for gene in genes if gene["padj"] is not None]
+        best = min(with_padj, key=lambda gene: (gene["padj"], gene["gene"])) if with_padj else None
         records.append(
             {
                 "og": og,
@@ -300,6 +341,12 @@ def candidate_records(
                 "n_pair_yes": len(yes_sites),
                 "pair_control": "yes" if yes_sites else ("untested" if any(site["pair_control"] == "untested" for site in group) else "no"),
                 "n_shift": int(_number(rank.get("n_asr_subs_on_shift_branches")) or 0),
+                "de_contrast": best["contrast"] if best else "",
+                "de_lfc": best["lfc"] if best else None,
+                "de_padj": best["padj"] if best else None,
+                "network_module": "; ".join(dict.fromkeys(gene["module"] for gene in genes if gene["module"])),
+                "promoter_motifs": _motif_list(genes),
+                "expression": genes,
                 "sites": [
                     {
                         "column": site["msa_column"],
@@ -342,13 +389,18 @@ def index_by_og(rows: list[dict]) -> dict[str, dict]:
 def build(args: argparse.Namespace) -> int:
     families = index_by_og(read_tsv(args.families))
     pairs = graft_pairs(args.graft_matrix, args.species_yaml) if args.graft_matrix and args.species_yaml else []
-    sites = pair_site_rows(read_tsv(args.substitutions), args.alignments, families, pairs)
+    supplied = read_tsv(args.sites)
+    if supplied and "pair_control" in supplied[0]:
+        sites = supplied
+    else:
+        sites = pair_site_rows(read_tsv(args.substitutions), args.alignments, families, pairs)
     records = candidate_records(
         families,
         sites,
         read_tsv(args.summary),
         index_by_og(read_tsv(args.divergence)),
         index_by_og(read_tsv(args.ranking)),
+        expression_by_og(read_tsv(args.expression)),
     )
     write_outputs(args.out_dir, sites, records)
     if args.nav_dir:
@@ -373,6 +425,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ranking", type=Path)
     parser.add_argument("--graft-matrix", type=Path)
     parser.add_argument("--species-yaml", type=Path)
+    parser.add_argument("--expression", type=Path, help="expression_summary.tsv from the expression workflow")
+    parser.add_argument(
+        "--sites",
+        type=Path,
+        help="Existing pair_site_differences.tsv. Used as-is so a later expression refresh does not recompute sites.",
+    )
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument(
         "--nav-dir",
@@ -424,7 +482,7 @@ _PAGE = r"""<!DOCTYPE html>
 <header class="hero">
   <div class="wrap">
     <h1>Graft candidates</h1>
-    <p class="lede">Families that differ between a failed scion and rootstock, and that do not show the same difference in a successful graft sharing one of those species.</p>
+    <p class="lede">Families that differ between a failed scion and rootstock, and that do not show the same difference in a successful graft sharing one of those species. Sequence differences, structure, and expression for a family are on this page.</p>
     <nav class="nav" aria-label="Summary pages">
       <a href="index.html">Families</a>
       <a href="genomes.html">Genomes</a>
@@ -433,6 +491,10 @@ _PAGE = r"""<!DOCTYPE html>
       <a href="structures.html">Structures</a>
       <a href="structure_comparisons.html">Comparisons</a>
       <a href="candidates.html" aria-current="page">Candidates</a>
+      <a href="expression.html">Expression</a>
+      <a href="expression_qc.html">Read QC</a>
+      <a href="network.html">Network</a>
+      <a href="wgcna.html">WGCNA</a>
     </nav>
   </div>
 </header>
@@ -444,6 +506,7 @@ _PAGE = r"""<!DOCTYPE html>
     <label><input id="f-confident" type="checkbox"> Has a confident substitution (pLDDT at least 50 on both sides)</label>
     <label><input id="f-fold" type="checkbox"> Same fold with a local difference (lowest TM-score 0.5–0.8)</label>
     <label><input id="f-pair" type="checkbox"> Differs in a failed graft and matches in a successful graft that shares a species</label>
+    <label><input id="f-expression" type="checkbox"> Has an expression result (a contrast, a coexpression module, or a promoter motif)</label>
     <div class="ranges" id="ranges"></div>
     <p class="note" id="count"></p>
   </section>
@@ -455,7 +518,7 @@ _PAGE = r"""<!DOCTYPE html>
       </table>
     </div>
   </section>
-  <p class="note">pair_site_differences.tsv lists every substitution. A row there is pair_control yes only when a failed pair differs and a successful pair that includes one of those species does not. Untested means no successful graft shares a species with the failed pair, so the control could not be applied.</p>
+  <p class="note">pair_site_differences.tsv lists every substitution. A row there is pair_control yes only when a failed pair differs and a successful pair that includes one of those species does not. Untested means no successful graft shares a species with the failed pair, so the control could not be applied. Expression is the strongest contrast, the coexpression module, and the promoter counts from expression_summary.tsv. Those cells stay empty until the expression workflow has written that file. Heatmaps are on the Expression page and neighborhoods are on the Network page.</p>
 </main>
 <script type="application/json" id="candidate-rows">__ROWS__</script>
 <script>
@@ -468,7 +531,12 @@ const COLS = [
   { key: "tm_min", label: "Lowest TM-score", type: "num" },
   { key: "n_confident", label: "Confident substitutions", type: "num" },
   { key: "n_pair_yes", label: "Pair-specific sites", type: "num" },
-  { key: "pair_control", label: "Pair control", type: "text" }
+  { key: "pair_control", label: "Pair control", type: "text" },
+  { key: "de_contrast", label: "Strongest contrast", type: "text" },
+  { key: "de_lfc", label: "log2 fold change", type: "num" },
+  { key: "de_padj", label: "Adjusted p", type: "num" },
+  { key: "network_module", label: "Module", type: "text" },
+  { key: "promoter_motifs", label: "Promoter motifs", type: "text" }
 ];
 const state = { key: "n_pair_yes", dir: "desc" };
 const ranges = document.getElementById("ranges");
@@ -499,9 +567,12 @@ function show(value, key) {
   if (value === null || value === undefined || value === "") {
     if (key === "beyond") return "not tested";
     if (key === "tm_min") return "not computed";
+    if (key === "de_lfc" || key === "de_padj") return "not measured";
     return "";
   }
   if (key === "tm_min") return Number(value).toFixed(3);
+  if (key === "de_lfc") return Number(value).toFixed(2);
+  if (key === "de_padj") return Number(value) < 0.001 ? Number(value).toExponential(1) : Number(value).toFixed(3);
   if (value === true) return "yes";
   if (value === false) return "";
   return String(value);
@@ -520,14 +591,38 @@ function compare(a, b) {
   if (!order) order = a.og.localeCompare(b.og);
   return state.dir === "asc" ? order : -order;
 }
+function expressionText(row) {
+  return (row.expression || []).map(function (gene) {
+    return [gene.gene, gene.locus, gene.species, gene.contrast, gene.module, gene.motifs].join(" ");
+  }).join(" ");
+}
+function measured(row) {
+  return (row.expression || []).some(function (gene) {
+    return gene.contrast || gene.module || gene.motifs;
+  });
+}
+function expressionLine(gene) {
+  const who = gene.gene || gene.locus || gene.species;
+  const bits = [];
+  if (gene.contrast) {
+    const lfc = gene.lfc === null || gene.lfc === undefined ? "" : " log2FC " + Number(gene.lfc).toFixed(2);
+    const padj = gene.padj === null || gene.padj === undefined ? "" : ", padj " + (Number(gene.padj) < 0.001 ? Number(gene.padj).toExponential(1) : Number(gene.padj).toFixed(3));
+    bits.push(gene.contrast + lfc + padj);
+  }
+  if (gene.module) bits.push("module " + gene.module + (gene.degree !== "" && gene.degree !== undefined ? ", degree " + gene.degree : ""));
+  if (gene.motifs) bits.push(gene.motifs);
+  return who + (bits.length ? ": " + bits.join("; ") : "");
+}
 function selected(row) {
   const query = document.getElementById("q").value.trim().toLowerCase();
-  if (query && !(row.og.toLowerCase().includes(query) || String(row.gene).toLowerCase().includes(query))) return false;
+  const haystack = [row.og, row.gene, row.de_contrast, row.network_module, row.promoter_motifs, expressionText(row)].join(" ").toLowerCase();
+  if (query && !haystack.includes(query)) return false;
   if (document.getElementById("f-junction").checked && !row.junction) return false;
   if (document.getElementById("f-beyond").checked && row.beyond !== "yes") return false;
   if (document.getElementById("f-confident").checked && !(row.n_confident > 0)) return false;
   if (document.getElementById("f-fold").checked && !(row.tm_min !== null && row.tm_min >= 0.5 && row.tm_min <= 0.8)) return false;
   if (document.getElementById("f-pair").checked && row.pair_control !== "yes") return false;
+  if (document.getElementById("f-expression").checked && !measured(row)) return false;
   for (const col of COLS) {
     if (col.type !== "num") continue;
     const low = limit(col.key, "min");
@@ -577,13 +672,23 @@ function render() {
         }).join(" · ");
         td.append(detail);
       }
+      if (col.key === "og") {
+        (row.expression || []).forEach(function (gene) {
+          const line = expressionLine(gene);
+          if (!line) return;
+          const detail = document.createElement("div");
+          detail.className = "sites";
+          detail.textContent = line;
+          td.append(detail);
+        });
+      }
       line.append(td);
     }
     body.append(line);
   }
   document.getElementById("count").textContent = shown.length + " of " + ROWS.length + " families";
 }
-for (const id of ["q", "f-junction", "f-beyond", "f-confident", "f-fold", "f-pair"]) {
+for (const id of ["q", "f-junction", "f-beyond", "f-confident", "f-fold", "f-pair", "f-expression"]) {
   document.getElementById(id).addEventListener("input", render);
   document.getElementById(id).addEventListener("change", render);
 }

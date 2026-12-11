@@ -9,6 +9,7 @@ nextflow.enable.dsl = 2
  */
 
 include { DOWNLOAD_PROTEOME           } from './modules/local/download_proteome'
+include { DOWNLOAD_GENOME             } from './modules/local/download_proteome'
 include { QC_PROTEOME                 } from './modules/local/qc_proteome'
 include { QC_CDS                      } from './modules/local/qc_cds'
 include { BUILD_CODON_ALIGNMENTS      } from './modules/local/build_codon_alignments'
@@ -145,6 +146,13 @@ def applyLocalGenomes(List species, String yamlPath) {
                 error "GFF for ${row.id} was not found: ${gff}"
             }
         }
+        def genome = row.genome ?: row.genome_path
+        if (genome) {
+            def genomeFile = file(genome)
+            if (!genomeFile.exists() || genomeFile.size() == 0) {
+                error "Chromosome FASTA for ${row.id} was not found: ${genome}"
+            }
+        }
         def target = byId[row.id]
         if (!target) {
             if (!row.genus || !row.species) {
@@ -169,6 +177,7 @@ def applyLocalGenomes(List species, String yamlPath) {
         target.fasta_path = proteins
         target.cds_path = cds
         target.gff_path = gff
+        target.genome_path = genome
         used << row.id
     }
     def remote = species.findAll { !(it.id in seen) }.collect { it.id }
@@ -189,6 +198,17 @@ def firstLine(path) {
     } finally {
         reader.close()
     }
+}
+
+def existingGenome(Map meta) {
+    if (!params.reuse_outputs || !params.reuse_downloads) {
+        return null
+    }
+    return nonempty("${params.outdir}/01_raw_proteomes/${meta.id}.genome.fna")
+}
+
+def genomeSource(Map meta) {
+    return (meta.source == 'ncbi' && meta.accession) || meta.genome_url || meta.genome_path
 }
 
 def existingDownload(Map meta) {
@@ -554,9 +574,11 @@ workflow {
                 fasta_url     : s.fasta_url,
                 cds_url       : s.cds_url,
                 gff_url       : s.gff_url,
+                genome_url    : s.genome_url,
                 fasta_path    : s.fasta_path,
                 cds_path      : s.cds_path,
                 gff_path      : s.gff_path,
+                genome_path   : s.genome_path,
                 busco_lineage : s.busco_lineage ?: params.busco_lineage,
                 notes         : s.notes
             ]
@@ -587,6 +609,13 @@ workflow {
         log.info "Reusing downloaded proteome for ${msg}"
     }
     DOWNLOAD_PROTEOME(ch_download.fetch.map { meta, prior -> meta })
+    // A proteome that was downloaded before chromosome FASTA was part of
+    // this step keeps its proteins and gains only the assembly sequence.
+    DOWNLOAD_GENOME(
+        ch_download.existing
+            .map { meta, prior -> meta }
+            .filter { meta -> !existingGenome(meta) && genomeSource(meta) }
+    )
 
     ch_raw_fasta = ch_kept_download.fasta.mix(DOWNLOAD_PROTEOME.out.fasta)
     ch_raw_cds = ch_kept_download.cds.mix(DOWNLOAD_PROTEOME.out.cds)

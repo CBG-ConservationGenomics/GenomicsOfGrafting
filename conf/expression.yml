@@ -5,6 +5,9 @@ channels:
   - defaults
 dependencies:
   - python=3.11
-  # Quantification for workflows/expression.nf. The main grafting environment
-  # is unchanged. Salmon writes estimated counts; the count model does not use TPM.
+  # Quantification and read QC for workflows/expression.nf. The main grafting
+  # environment is unchanged. Salmon writes estimated counts; the count model
+  # does not use TPM. FastQC and MultiQC summarize the downloaded reads.
   - salmon>=1.10
+  - fastqc>=0.12
+  - multiqc>=1.21

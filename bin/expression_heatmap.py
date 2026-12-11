@@ -210,7 +210,7 @@ def render(counts, samples, sheet, targets, plan) -> str:
     return page(
         "Expression",
         "Expression",
-        "Genes of interest in each downloaded experiment. One heatmap per study.",
+        "Genes of interest in each downloaded experiment. One heatmap per study. Read counts and mapping rates are on the Read QC page. Coexpression neighborhoods are on the Network page. WGCNA modules, for a study with enough samples, are on the WGCNA page.",
         "expression",
         _EXTRA + body,
         "log2(CPM + 1) is for display. Differential expression still uses the estimated counts.",
