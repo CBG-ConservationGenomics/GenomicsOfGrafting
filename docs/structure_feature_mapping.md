@@ -1,5 +1,7 @@
 # Mapping functional domains onto AlphaFold structures
 
+Paths below are under `--outdir`. That parameter defaults to `results`. The commands in the README use `test_out8`, which is one run directory on the cluster. The folder names are the same in either directory.
+
 Connect sequence annotations → residue coordinates → AlphaFold models for grafting-relevant protein classes.
 
 ## Core idea

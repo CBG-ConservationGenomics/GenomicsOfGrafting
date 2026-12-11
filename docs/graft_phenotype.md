@@ -4,7 +4,7 @@ Selection, convergence, ancestral reconstruction, and divergence for the gene fa
 
 ## Input matrix
 
-The table is `data/graft_outcomes_11-09-2026.tsv`. A short copy of the same columns is `data/graft_outcomes.example.tsv`.
+`nextflow.config` defaults `graft_matrix` to `data/graft_outcomes_11-09-2026.tsv`. `conf/server.config.example` is loaded on every run and replaces that with `data/graft_outcomes.example.tsv`, three rows in the same columns. A `--graft_matrix` flag on the command line wins over both. The partial Mantel test needs at least four pairs, so the example table leaves `partial_mantel_p` blank.
 
 ```text
 Rootstock,Scion,success
@@ -23,7 +23,7 @@ A run does not have to include every species in that file. `10_evolutionary_patt
 | **Code the phenotype** | Derive pair outcomes, lineage traits (e.g. broad scion), phenotype-shift branches, species distances | `10_evolutionary_patterns/traits/` |
 | **Pairwise divergence** | Scion–rootstock protein %ID per selected OG | `divergence/graft_pair_divergence.tsv` |
 | **Divergence vs phenotype** | Mann–Whitney + partial Mantel (protein divergence \| species distance) | `divergence/divergence_vs_phenotype.tsv` |
-| **Ancestral reconstruction** | IQ-TREE `-asr`; AA changes on branches; flag phenotype-shift branches | `asr/<OG>/*.asr_substitutions.tsv` |
+| **Ancestral reconstruction** | IQ-TREE `-asr`; AA changes on branches; flag phenotype-shift branches. A shift is recorded on an internal branch. The branch that ends at a single species is not written, so a scion that is a tip does not add an ASR count | `asr/<OG>/*.asr_substitutions.tsv` |
 | **Convergence** | PCOC on the protein alignment, CSUBST on the codon alignment. Images are pulled when the programs are not on PATH | `convergence/<OG>/` |
 | **Selection** | HyPhy BUSTED, aBSREL, MEME, RELAX on pipeline codon MSAs. HyPhy is part of `conf/environment.yml` | `selection/<OG>/` |
 | **Rank candidates** | Priority score combining the above | `graft_candidate_ranking.tsv` |

@@ -412,9 +412,9 @@ nextflow run workflows/expression.nf -profile hpc,conda -resume \
   --outdir test_out8
 ```
 
-FASTQs go to `12_expression/reads/`. Counts are Salmon `NumReads` summed by locus, in `salmon_counts.tsv`. `expression.html` is one heatmap per experiment: characterized genes by sample, colored by log2(CPM + 1). A dot means that locus was not in the count matrix. `network.html` draws the Spearman neighborhood for the same counts: one study at a time, a characterized gene or neighborhood in focus, and a control for how many of the strongest links to show. That graph is not a WGCNA module. Both pages are copied to `11_curated/`. When reads are downloaded, FastQC and MultiQC write `expression_qc.html`: reads per sample, and, if Salmon also ran, the percent that mapped. That page is copied to `11_curated/` as well. A count matrix supplied with `--counts` does not invent those FASTQ checks. WGCNA runs in R on each study that has at least 15 samples (`--wgcna_min_samples`), one study at a time, and writes `wgcna.html`, including a drawing of each module. The first WGCNA run builds a conda environment from `conf/wgcna.yml`. A smaller study is skipped and listed. The Spearman network in `network.html` stays in place.
+FASTQs go to `12_expression/reads/`. Each ENA URL is tried as https, then http, then ftp, and a partial file is continued. Counts are Salmon `NumReads` summed by locus, in `salmon_counts.tsv`. `expression.html` is one heatmap per experiment: characterized genes by sample, colored by log2(CPM + 1). A dot means that locus was not in the count matrix. `network.html` is the Spearman page. It draws that correlation neighborhood for the same counts: one study at a time, a characterized gene or neighborhood in focus, and a control for how many of the strongest links to show. That graph is not a WGCNA module. Both pages are copied to `11_curated/`. When reads are downloaded, FastQC and MultiQC write `expression_qc.html` (navigation label Read QC): reads per sample, and, if Salmon also ran, the percent that mapped. That page is copied to `11_curated/` as well. A count matrix supplied with `--counts` does not invent those FASTQ checks. WGCNA runs in R on each study that has at least 15 samples (`--wgcna_min_samples`), one study at a time, and writes `wgcna.html`. The page lists which studies ran, which were skipped, the module of each characterized gene, and the eigengene correlations. It also draws each module from the signed adjacency at the soft-threshold power chosen inside that study. Grey is unassigned and is not linked. `wgcna_edges.tsv` holds those edges. The first WGCNA run builds a conda environment from `conf/wgcna.yml`. A smaller study is skipped and listed. The Spearman page stays in place.
 
-Differential expression runs on those counts only after `control_class` is filled. Copy `sample_manifest.generated.tsv`, set each union or flank sample to `intact`, `wound`, `homograft`, `compatible_heterograft`, or `incompatible_heterograft`, and resume with `--sample_manifest`. Contrasts stay separate. They are not pooled into one graft-versus-control test. The network page does not use that column. Promoter motif counts use `01_raw_proteomes/<species>.genome.fna` and the GFF from that same assembly. When `11_curated/candidates.html` already exists, this workflow rewrites it so each family shows that gene's strongest contrast, coexpression module, and promoter counts beside the sequence differences and the structure comparison. Details are in [`docs/expression.md`](docs/expression.md).
+Differential expression runs on those counts only after `control_class` is filled. Copy `sample_manifest.generated.tsv`, set each union or flank sample to `intact`, `wound`, `homograft`, `compatible_heterograft`, or `incompatible_heterograft`, and resume with `--sample_manifest`. Contrasts stay separate. They are not pooled into one graft-versus-control test. The Spearman page does not use that column. WGCNA still writes modules without it, and writes the eigengene-versus-class table once the column is filled. Promoter motif counts use `01_raw_proteomes/<species>.genome.fna` and the GFF from that same assembly. When `11_curated/candidates.html` already exists, this workflow rewrites it so each family shows that gene's strongest contrast, Spearman neighborhood, and promoter counts beside the sequence differences and the structure comparison. Details are in [`docs/expression.md`](docs/expression.md).
 
 ---
 
@@ -442,7 +442,7 @@ These defaults come from `nextflow.config`. `conf/server.config.example` is load
 | `--reference_species_id` | `auto` | Fallback species if the characterized protein is absent from the alignment |
 | `--build_codon_alignments` | `true` | Build codon MSAs from CDS + protein MSAs |
 | `--run_evolutionary_patterns` | `false` | Selection, convergence, ancestral reconstruction, and divergence; runs before the AF handoff. `--run_graft_phenotype` is the older name |
-| `--graft_matrix` | `data/graft_outcomes_11-09-2026.tsv` | Rootstock, scion, and TRUE/FALSE success |
+| `--graft_matrix` | `data/graft_outcomes_11-09-2026.tsv` | Rootstock, scion, and TRUE/FALSE success. The loaded server example replaces this with `data/graft_outcomes.example.tsv` |
 | `--run_hyphy` | `false` | Selection tests (needs codon MSAs). HyPhy comes from the pipeline conda env |
 | `--run_asr` | `true` | IQ-TREE ancestral reconstruction |
 | `--run_convergence` | `true` | PCOC and CSUBST; images are pulled if the programs are not on PATH |
@@ -454,6 +454,12 @@ These defaults come from `nextflow.config`. `conf/server.config.example` is load
 | `--orthofinder_threads` | `16` | OrthoFinder CPUs. The hpc profile sets 32, and the loaded example sets 40 |
 | `--eggnog_cpus` | profile default | CPUs for `emapper.py` (`24` on `-profile hpc`) |
 | `--eggnog_extra` | empty | Extra `emapper.py` args, e.g. faster Diamond search |
+| `--expression_use` | `rna-seq` | Which catalog rows `workflows/expression.nf` keeps. Add others with `rna-seq,near` |
+| `--wgcna_min_samples` | `15` | Minimum samples in one study and species before WGCNA runs. A smaller group is skipped |
+| `--expression_min_correlation` | `0.7` | Absolute Spearman correlation kept on the Spearman page |
+| `--expression_min_samples` | `6` | Minimum samples for a Spearman edge |
+| `--download_reads` | `false` | Fetch SRA FASTQs for the expression workflow and run FastQC and MultiQC |
+| `--quantify` | `false` | Salmon quantification. Requires `--transcripts` and `--quant_species` |
 
 Database paths and any of the options above can be set in `conf/server.config.example`. The matching flags are `--eggnog_data_dir`, `--interproscan_dir`, `--signalp_bin`, `--deeptmhmm_bin`, `--busco_download_path`, and `--usalign_bin`.
 
@@ -476,8 +482,8 @@ Database paths and any of the options above can be set in `conf/server.config.ex
 | `10_evolutionary_patterns/` | Selection, convergence, ancestral reconstruction, divergence, and ranking (before the handoff) |
 | `08_alphafold_inputs/` | GPU handoff package (written last; folder number kept) |
 | `09_structure_comparison/` | RMSD, substitutions, superimposed PDBs (after GPU folding) |
-| `11_curated/` | Family report (`index.html`), genomes, protein and codon alignments, structure viewer and comparisons (`structures.html`, `structure_comparisons.html`), candidates (`candidates.html`), and the expression pages (`expression.html`, `expression_qc.html`, `network.html`, `wgcna.html`) |
-| `12_expression/` | Graft-junction study plan, candidate gene targets, expression heatmaps, the coexpression network page, the WGCNA page, and other expression results when counts or a genome are provided |
+| `11_curated/` | Family report (`index.html`), genomes, protein and codon alignments, structure viewer and comparisons (`structures.html`, `structure_comparisons.html`), candidates (`candidates.html`), and the expression pages (`expression.html`, `expression_qc.html` as Read QC, `network.html` as Spearman, `wgcna.html`) |
+| `12_expression/` | Graft-junction study plan, candidate gene targets, expression heatmaps, the Spearman neighborhood, the WGCNA module page and `wgcna_edges.tsv`, and other expression results when counts or a genome are provided |
 
 ---
 
@@ -518,6 +524,7 @@ GraftingGeneFamilies/
 │   ├── alphafold_plan.md
 │   ├── expression.md
 │   ├── graft_phenotype.md
+│   ├── pipeline_status.md
 │   └── structure_feature_mapping.md
 └── assets/empty.tsv
 ```
@@ -552,7 +559,7 @@ GraftingGeneFamilies/
 - **AlphaFold handoff last** so evolutionary-pattern ranking can drop low-priority families before anything is staged for the GPU  
 - **AlphaFold split CPU/GPU** so OrthoFinder and folding don’t fight for resources  
 - **Phenotype tests control for phylogeny** (shift branches, partial Mantel, HyPhy foregrounds) rather than raw residue counting  
-- **Expression stays a separate workflow** so a public RNA-seq download stays off the OrthoFinder path. Studies stay separate. WGCNA runs when a study has at least 15 samples
+- **Expression stays a separate workflow** so a public RNA-seq download stays off the OrthoFinder path. Studies stay separate. The Spearman page is a correlation neighborhood. WGCNA runs when a study has at least 15 samples and draws its own modules from signed adjacency
 
 ---
 

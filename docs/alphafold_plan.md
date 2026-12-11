@@ -1,5 +1,7 @@
 # AlphaFold integration (two-stage + CPU comparison)
 
+Paths below are under `--outdir`. That parameter defaults to `results`. The commands in the README use `test_out8`, which is one run directory on the cluster. The folder names (`08_alphafold_inputs/`, `09_structure_comparison/`, `11_curated/`) are the same in either directory.
+
 ## Recommended design
 
 ```text

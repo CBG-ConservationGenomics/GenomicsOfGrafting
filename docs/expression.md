@@ -34,7 +34,7 @@ nextflow run workflows/expression.nf -profile hpc,conda \
 
 ## Download the runs
 
-`--download_reads true` resolves each ready study to SRA run accessions and downloads the FASTQ files from ENA. A GEO series is followed to its BioProject. The same run listed under both a GSE and a PRJNA is downloaded once. miRNA, ChIP, and whole-genome libraries in a mixed project are left out. NGDC accessions (`CRA`, `PRJCA`, `OMIX`) are written to the manifest and not fetched.
+`--download_reads true` resolves each ready study to SRA run accessions and downloads the FASTQ files from ENA. A GEO series is followed to its BioProject. The same run listed under both a GSE and a PRJNA is downloaded once. miRNA, ChIP, and whole-genome libraries in a mixed project are left out. NGDC accessions (`CRA`, `PRJCA`, `OMIX`) are written to the manifest and not fetched. Each URL is tried as https, then http, then ftp. A partial file is continued. An empty or unusable partial file is removed before the next attempt.
 
 Limit the download to specific studies with `--expression_studies`. Without that option, every ready study is fetched.
 
@@ -86,7 +86,7 @@ A curated sheet produces only the contrasts that sheet can support: homograft ve
 
 ## Read QC
 
-FastQC and MultiQC run after `--download_reads true`, on the FASTQs staged for each run. They do not wait for `control_class`. MultiQC writes `12_expression/multiqc_report.html`, with the per-sample FastQC HTML beside it in `12_expression/fastqc/` so those links still open. `12_expression/expression_qc.html` shows that report inside the shared navigation, and the same wrapper is copied to `11_curated/expression_qc.html`.
+FastQC and MultiQC run after `--download_reads true`, on the FASTQs staged for each run. They do not wait for `control_class`. FastQC is called with `--outdir` and `--threads`. MultiQC writes `12_expression/multiqc_report.html`, with the per-sample FastQC HTML beside it in `12_expression/fastqc/` so those links still open. `12_expression/expression_qc.html` shows that report inside the shared navigation, and the same wrapper is copied to `11_curated/expression_qc.html`. The navigation label is Read QC.
 
 With `--quantify true`, MultiQC also reads the Salmon quant directories, so the report includes percent mapped and assigned reads. A run that only passes `--counts` has no FASTQs here, and FastQC is not run.
 
