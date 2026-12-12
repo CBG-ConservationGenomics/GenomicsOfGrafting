@@ -15,6 +15,7 @@ process DERIVE_GRAFT_TRAITS {
     path "traits/species_distance.tsv", emit: sp_distance
     path "traits/foreground_tips.txt", emit: foreground
     path "traits/analyzed_species.tsv", emit: analyzed
+    path "graft_matrix.sha256", emit: graft_stamp
     path "versions.yml", emit: versions
 
     script:
@@ -29,6 +30,10 @@ process DERIVE_GRAFT_TRAITS {
         --outdir traits \\
         --broad-threshold ${params.graft_broad_threshold} \\
         --foreground-trait ${params.graft_foreground_trait}
+
+    reuse_decisions.py stamp \
+        --source ${matrix} \
+        --out graft_matrix.sha256
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

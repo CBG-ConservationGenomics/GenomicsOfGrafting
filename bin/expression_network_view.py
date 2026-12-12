@@ -333,26 +333,27 @@ _SCRIPT = r"""
 
   function describe(genes, edges, limit) {
     const current = study();
+    const experiment = current && current.label ? current.label + " · " : "";
     if (!current || !genes.length) {
       summary.textContent = focusBox.value === "module"
-        ? "This study has no Spearman neighborhood with a characterized gene."
-        : "No characterized gene was linked in this study.";
+        ? experiment + "This study has no Spearman neighborhood with a characterized gene."
+        : experiment + "No characterized gene was linked in this study.";
       return;
     }
     if (genes.length === 1) {
       const gene = genes[0];
       const total = gene.linkCount === undefined ? gene.links.length : gene.linkCount;
       const shown = Math.min(limit, gene.links.length);
-      let text = labelOf(gene) + " · neighborhood " + (gene.module || "ungrouped") + " · " + shown + " of " + total + " links";
+      let text = experiment + labelOf(gene) + " · neighborhood " + (gene.module || "ungrouped") + " · " + shown + " of " + total + " links";
       if (total > gene.links.length) {
         text += ". This page stores the " + gene.links.length + " strongest.";
       }
-      if (!gene.links.length) text = labelOf(gene) + " has no link at the correlation cutoff.";
+      if (!gene.links.length) text = experiment + labelOf(gene) + " has no link at absolute Spearman correlation " + data.minCorrelation + ".";
       summary.textContent = text;
       svg.setAttribute("aria-label", text);
       return;
     }
-    const text = whichBox.value + " · " + genes.length + " characterized genes · up to " + limit + " links each";
+    const text = experiment + whichBox.value + " · " + genes.length + " characterized genes · up to " + limit + " links each";
     summary.textContent = text;
     svg.setAttribute("aria-label", text);
   }
@@ -378,7 +379,7 @@ _SCRIPT = r"""
     controls.hidden = true;
     stage.hidden = true;
     document.getElementById("links").hidden = true;
-    summary.textContent = "No coexpression edges were written. A study needs at least 6 samples, and a link is kept at absolute Spearman correlation 0.7.";
+    summary.textContent = "No coexpression edges were written. A study needs at least " + data.minSamples + " samples, and a link is kept at absolute Spearman correlation " + data.minCorrelation + ".";
     return;
   }
   fillStudies();
@@ -400,6 +401,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--targets", required=True)
     parser.add_argument("--plan", default="")
     parser.add_argument("--max-neighbors", type=int, default=MAX_NEIGHBORS)
+    parser.add_argument("--min-correlation", type=float, default=0.7)
+    parser.add_argument("--min-samples", type=int, default=6)
     parser.add_argument("--out", required=True)
     parser.add_argument("--report-dir", default="", help="Curated report directory; its nav gains a Network link")
     return parser.parse_args()
@@ -536,11 +539,18 @@ def build_studies(
     return studies
 
 
-def _payload(studies: list[dict], max_neighbors: int) -> dict:
+def _cutoff(value: float) -> str:
+    text = f"{float(value):.4f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _payload(studies: list[dict], max_neighbors: int, min_correlation: float, min_samples: int) -> dict:
     return {
         "studies": studies,
         "maxNeighbors": max(1, max_neighbors),
         "defaultLinks": min(DEFAULT_LINKS, max(1, max_neighbors)),
+        "minCorrelation": _cutoff(min_correlation),
+        "minSamples": str(max(1, int(min_samples))),
     }
 
 
@@ -550,6 +560,8 @@ def render(
     targets: list[dict],
     plan: list[dict],
     max_neighbors: int = MAX_NEIGHBORS,
+    min_correlation: float = 0.7,
+    min_samples: int = 6,
 ) -> str:
     cap = max(1, max_neighbors)
     built = build_studies(edges, modules, targets, plan, cap)
@@ -569,7 +581,10 @@ def render(
         f'<div class="stat"><b>{len(module_names)}</b><span>Neighborhoods</span></div>'
         "</section>"
     )
-    blob = json.dumps(_payload(built, cap), separators=(",", ":")).replace("<", r"\u003c")
+    blob = json.dumps(
+        _payload(built, cap, min_correlation, min_samples),
+        separators=(",", ":"),
+    ).replace("<", r"\u003c")
     controls = """
 <section class="panel">
   <div class="net-controls">
@@ -598,10 +613,13 @@ def render(
         + "</script>"
         + _SCRIPT
     )
+    cutoff = _cutoff(min_correlation)
+    samples = str(max(1, int(min_samples)))
     return page(
         "Spearman network",
         "Spearman network",
-        "Spearman correlation neighborhood of each characterized gene. One study at a time. "
+        "Spearman correlation neighborhood of each characterized gene. One study and one species at a time. "
+        f"A link is kept at absolute Spearman correlation {cutoff} or above, with at least {samples} samples. "
         "A neighborhood is a connected component of those links. It is not a WGCNA module. "
         "WGCNA modules are on the WGCNA page. Heatmaps are on the Expression page.",
         "network",
@@ -619,6 +637,8 @@ def main() -> None:
         read_tsv(args.targets),
         read_tsv(args.plan),
         args.max_neighbors,
+        args.min_correlation,
+        args.min_samples,
     )
     dest = Path(args.out)
     dest.parent.mkdir(parents=True, exist_ok=True)

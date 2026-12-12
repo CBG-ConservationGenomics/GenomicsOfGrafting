@@ -44,6 +44,7 @@ params.expression_studies           = ''
 params.quantify                     = false
 params.transcripts                  = null
 params.quant_species                = ''
+params.salmon_decoys                = true
 params.sample_manifest              = null
 
 include { PREPARE_EXPRESSION_TARGETS } from '../modules/local/expression'
@@ -57,10 +58,12 @@ include { DOWNLOAD_EXPRESSION_READS } from '../modules/local/expression'
 include { FASTQC_EXPRESSION         } from '../modules/local/expression'
 include { MULTIQC_EXPRESSION        } from '../modules/local/expression'
 include { WRITE_SAMPLE_MANIFEST     } from '../modules/local/expression'
+include { PLAN_SALMON_RUNS          } from '../modules/local/expression'
 include { SALMON_INDEX              } from '../modules/local/expression'
 include { SALMON_QUANT              } from '../modules/local/expression'
 include { COLLECT_SALMON_COUNTS     } from '../modules/local/expression'
 include { WRITE_EXPRESSION_HEATMAP  } from '../modules/local/expression'
+include { WRITE_EXPRESSION_TIMECOURSE } from '../modules/local/expression'
 include { WRITE_EXPRESSION_NETWORK  } from '../modules/local/expression'
 include { WGCNA_EXPRESSION          } from '../modules/local/expression'
 include { WRITE_CANDIDATE_PAGE      } from '../modules/local/write_candidate_page'
@@ -94,7 +97,27 @@ workflow {
     def speciesYaml = repoFile(params.species_yaml, "conf/species.yaml")
     def empty = file("${repoRoot}/assets/empty.tsv")
 
-    PREPARE_EXPRESSION_TARGETS(crosswalk, families)
+    // Per-species files written by main.nf: transcripts, chromosome FASTA, and the GFF3 that names each gene.
+    def rawDir = file("${outRoot}/01_raw_proteomes")
+    def transcriptFiles = [:]
+    def genomeFiles = [:]
+    def gffFiles = [:]
+    if (rawDir.isDirectory()) {
+        rawDir.eachFile { item ->
+            if (item.size() == 0) {
+                return
+            }
+            if (item.name.endsWith(".cds.fna")) {
+                transcriptFiles[item.name - ".cds.fna"] = item
+            } else if (item.name.endsWith(".genome.fna")) {
+                genomeFiles[item.name - ".genome.fna"] = item
+            } else if (item.name.endsWith(".gff3")) {
+                gffFiles[item.name - ".gff3"] = item
+            }
+        }
+    }
+
+    PREPARE_EXPRESSION_TARGETS(crosswalk, families, gffFiles ? gffFiles.values().toList() : [empty])
     // One file feeds the plan, the analyses, and the summary.
     ch_targets = PREPARE_EXPRESSION_TARGETS.out.targets
     PLAN_EXPRESSION_STUDIES(ch_targets, catalog, speciesYaml)
@@ -114,17 +137,64 @@ workflow {
         WRITE_SAMPLE_MANIFEST(ch_run_table, ch_plan)
         FASTQC_EXPRESSION(DOWNLOAD_EXPRESSION_READS.out.reads)
         if (params.quantify) {
-            if (!params.transcripts) {
-                error "Set --transcripts to the transcriptome or CDS FASTA for --quantify"
+            // One transcriptome per species: 01_raw_proteomes/<id>.cds.fna, or --transcripts for --quant_species.
+            if (!params.salmon_decoys) {
+                genomeFiles = [:]
             }
-            SALMON_INDEX(file(params.transcripts))
-            SALMON_QUANT(SALMON_INDEX.out.index, DOWNLOAD_EXPRESSION_READS.out.reads)
+            if (params.transcripts) {
+                if (!params.quant_species) {
+                    error "--transcripts needs --quant_species, the species id those transcripts belong to"
+                }
+                transcriptFiles[params.quant_species] = file(params.transcripts)
+            }
+            if (!transcriptFiles) {
+                error "No transcripts for --quantify. Run main.nf so ${rawDir} has <species>.cds.fna, or set --transcripts and --quant_species."
+            }
+            def withDecoys = transcriptFiles.keySet().findAll { genomeFiles[it] }.sort()
+            def withoutDecoys = transcriptFiles.keySet().findAll { !genomeFiles[it] }.sort()
+            if (withDecoys) {
+                log.info "Salmon decoys: chromosome FASTA for ${withDecoys.join(', ')}."
+            }
+            if (withoutDecoys) {
+                log.info "No chromosome FASTA for ${withoutDecoys.join(', ')}; those transcripts are indexed without decoys."
+            }
             def manifestForCounts = params.sample_manifest
                 ? Channel.value(file(params.sample_manifest))
                 : WRITE_SAMPLE_MANIFEST.out.manifest
+            PLAN_SALMON_RUNS(manifestForCounts, speciesYaml, ch_plan, transcriptFiles.keySet().sort().join(','))
+            def ch_quant_rows = PLAN_SALMON_RUNS.out.plan
+                .splitCsv(header: true, sep: '\t')
+                .filter { row -> row.index_key }
+            ch_quant_rows
+                .map { row -> row.index_key }
+                .unique()
+                .map { key ->
+                    def ids = key.tokenize('_')
+                    def decoyIds = ids.findAll { genomeFiles[it] }
+                    def gffIds = ids.findAll { gffFiles[it] }
+                    tuple(
+                        key,
+                        ids,
+                        ids.collect { transcriptFiles[it] },
+                        decoyIds,
+                        decoyIds ? decoyIds.collect { genomeFiles[it] } : [empty],
+                        gffIds ? gffIds.collect { gffFiles[it] } : [empty],
+                    )
+                }
+                .set { ch_index_inputs }
+            SALMON_INDEX(ch_index_inputs)
+            DOWNLOAD_EXPRESSION_READS.out.reads
+                .map { study, run, dir -> tuple(run, study, dir) }
+                .join(ch_quant_rows.map { row -> tuple(row.run_accession, row.index_key) })
+                .map { run, study, dir, key -> tuple(key, study, run, dir) }
+                .combine(SALMON_INDEX.out.index, by: 0)
+                .map { key, study, run, dir, index -> tuple(key, index, study, run, dir) }
+                .set { ch_quant_inputs }
+            SALMON_QUANT(ch_quant_inputs)
             COLLECT_SALMON_COUNTS(
                 SALMON_QUANT.out.quant.map { study, run, quant -> quant }.collect(),
                 manifestForCounts,
+                PLAN_SALMON_RUNS.out.plan,
             )
             quantCounts = COLLECT_SALMON_COUNTS.out.counts
             quantSamples = COLLECT_SALMON_COUNTS.out.samples
@@ -155,6 +225,7 @@ workflow {
         DIFFERENTIAL_EXPRESSION(file(params.counts), file(params.samples), ch_targets)
         EXPRESSION_NETWORK(file(params.counts), file(params.samples), ch_targets)
         WRITE_EXPRESSION_HEATMAP(file(params.counts), file(params.samples), ch_targets, ch_plan)
+        WRITE_EXPRESSION_TIMECOURSE(file(params.counts), file(params.samples), ch_targets, ch_plan)
         ch_de = DIFFERENTIAL_EXPRESSION.out.results
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
@@ -164,6 +235,7 @@ workflow {
         DIFFERENTIAL_EXPRESSION(quantCounts, quantSamples, ch_targets)
         EXPRESSION_NETWORK(quantCounts, quantSamples, ch_targets)
         WRITE_EXPRESSION_HEATMAP(quantCounts, quantSamples, ch_targets, ch_plan)
+        WRITE_EXPRESSION_TIMECOURSE(quantCounts, quantSamples, ch_targets, ch_plan)
         ch_de = DIFFERENTIAL_EXPRESSION.out.results
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
@@ -184,7 +256,6 @@ workflow {
     } else if (params.genome || params.gff) {
         error "Promoter scan needs both --genome and --gff from the same assembly."
     } else {
-        def rawDir = file("${outRoot}/01_raw_proteomes")
         if (rawDir.isDirectory()) {
             rawDir.eachFile { item ->
                 if (!item.name.endsWith(".genome.fna") || item.size() == 0) {

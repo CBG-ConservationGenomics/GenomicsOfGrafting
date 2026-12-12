@@ -41,7 +41,18 @@ CURATED_CLASSES = {
     "compatible_heterograft",
     "incompatible_heterograft",
 }
-SAMPLE_FIELDS = ("sample", "condition", "study_id", "species_id", "reference")
+SAMPLE_FIELDS = (
+    "sample",
+    "condition",
+    "study_id",
+    "species_id",
+    "reference",
+    "time_value",
+    "time_unit",
+    "sampled_side",
+    "scion",
+    "rootstock",
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -114,6 +125,11 @@ def samples_from_manifest(manifest: list[dict], species_id: str = "") -> list[di
                 "study_id": row.get("study_id") or "",
                 "species_id": species_id,
                 "reference": "yes" if control == "intact" else "",
+                "time_value": (row.get("time_value") or "").strip(),
+                "time_unit": (row.get("time_unit") or "").strip(),
+                "sampled_side": (row.get("sampled_side") or "").strip(),
+                "scion": (row.get("scion") or "").strip(),
+                "rootstock": (row.get("rootstock") or "").strip(),
             }
         )
     return samples

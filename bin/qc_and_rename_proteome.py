@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""QC plant proteomes: drop isoforms and alt-haplotig proteins, then rename IDs."""
+"""QC plant proteomes: keep one protein per gene, drop alt-haplotig proteins, then rename IDs.
+
+The gene comes from the GFF3 CDS rows when they name the protein (NCBI), then
+from a gene or locus tag in the FASTA header, then from the protein id itself
+(Solyc04g078650.4.1, Niben101Scf00001g00001.1). The longest protein is kept.
+"""
 
 from __future__ import annotations
 
 import argparse
 import csv
-import gzip
 import re
 from collections import defaultdict
 from pathlib import Path
 
 from Bio import SeqIO
+
+from gff_genes import gene_of_protein_from_gff, open_text_auto
 
 
 ISOFORM_SUFFIX = re.compile(
@@ -62,6 +68,16 @@ def gene_key(seq_id: str) -> str:
     return m.group("gene") if m else seq_id
 
 
+HEADER_GENE = re.compile(r"(?:\[(?:locus_tag|gene)=([^\]\s]+)\]|\b(?:locus|gene)[=:]([^\s;]+))", re.IGNORECASE)
+
+
+def gene_from_header(description: str) -> str:
+    m = HEADER_GENE.search(description or "")
+    if not m:
+        return ""
+    return m.group(1) or m.group(2) or ""
+
+
 def load_haplotig_seqids(gff_path: str | None, pattern: re.Pattern[str]) -> set[str]:
     bad: set[str] = set()
     if not gff_path:
@@ -93,16 +109,6 @@ def is_haplotig_header(header: str, pattern: re.Pattern[str]) -> bool:
     return bool(pattern.search(header))
 
 
-def open_text_auto(path: str):
-    """Open plain text or gzip (detected by magic bytes 1f 8b)."""
-    p = Path(path)
-    with p.open("rb") as fh:
-        magic = fh.read(2)
-    if magic == b"\x1f\x8b":
-        return gzip.open(p, "rt")
-    return p.open("rt")
-
-
 def main() -> None:
     args = parse_args()
     hap_re = re.compile(args.haplotig_patterns, re.IGNORECASE)
@@ -121,10 +127,22 @@ def main() -> None:
                 continue
         after_hap.append(rec)
 
+    gff_genes = gene_of_protein_from_gff(args.gff)
+    gene_of: dict[str, tuple[str, str]] = {}
+    for rec in after_hap:
+        from_gff = gff_genes.get(rec.id) or gff_genes.get(rec.id.split(".")[0])
+        from_header = gene_from_header(rec.description)
+        if from_gff:
+            gene_of[rec.id] = (from_gff, "gff")
+        elif from_header:
+            gene_of[rec.id] = (from_header, "header")
+        else:
+            gene_of[rec.id] = (gene_key(rec.id), "id")
+
     if args.keep_longest_isoform:
         by_gene: dict[str, list] = defaultdict(list)
         for rec in after_hap:
-            by_gene[gene_key(rec.id)].append(rec)
+            by_gene[gene_of[rec.id][0]].append(rec)
         kept = []
         for _gene, isoforms in by_gene.items():
             isoforms.sort(key=lambda r: (len(r.seq), r.id), reverse=True)
@@ -136,6 +154,7 @@ def main() -> None:
     out_records = []
     map_rows = []
     for rec in sorted(kept, key=lambda r: r.id):
+        gene, source = gene_of[rec.id]
         orig = rec.id.replace(" ", "_")
         new_id = f"{args.species_id}|{genus_sp}|{orig}"
         map_rows.append(
@@ -143,7 +162,8 @@ def main() -> None:
                 "species_id": args.species_id,
                 "genus_species": genus_sp,
                 "original_id": orig,
-                "gene_key": gene_key(orig),
+                "gene_key": gene,
+                "gene_source": source,
                 "new_id": new_id,
                 "length": len(rec.seq),
             }
@@ -159,16 +179,20 @@ def main() -> None:
     with open(args.out_map, "w", newline="") as fh:
         writer = csv.DictWriter(
             fh,
-            fieldnames=["species_id", "genus_species", "original_id", "gene_key", "new_id", "length"],
+            fieldnames=["species_id", "genus_species", "original_id", "gene_key", "gene_source", "new_id", "length"],
             delimiter="\t",
         )
         writer.writeheader()
         writer.writerows(map_rows)
 
+    sources = defaultdict(int)
+    for row in map_rows:
+        sources[row["gene_source"]] += 1
+    source_text = ", ".join(f"{name}={count}" for name, count in sorted(sources.items()))
     print(
         f"[qc_and_rename] {args.species_id}: "
         f"input={len(records)} after_haplotig={len(after_hap)} "
-        f"output={len(out_records)}"
+        f"genes={len(out_records)} (gene from {source_text})"
     )
 
 

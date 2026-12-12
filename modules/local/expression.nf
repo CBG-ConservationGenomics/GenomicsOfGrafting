@@ -5,6 +5,7 @@ process PREPARE_EXPRESSION_TARGETS {
     input:
     path crosswalk
     path families
+    path gffs
 
     output:
     path "expression_targets.tsv", emit: targets
@@ -17,9 +18,11 @@ process PREPARE_EXPRESSION_TARGETS {
     }
     """
     set -euo pipefail
+    # The GFF3 names the gene of each NCBI protein, the same gene the Salmon index uses.
     python3 ${py} \\
         --crosswalk ${crosswalk} \\
         --families ${families} \\
+        --gff ${gffs} \\
         --out expression_targets.tsv
 
     cat <<-END_VERSIONS > versions.yml
@@ -215,11 +218,29 @@ process DOWNLOAD_EXPRESSION_READS {
     if (!py.exists()) {
         py = file("${workflow.projectDir}/../bin/expression_runs.py")
     }
+    def saved = file("${params.outdir}/12_expression/reads/${study_id}/${run_accession}").toAbsolutePath().toString()
     """
     set -euo pipefail
-    python3 ${py} \\
-        --download-field '${fastq_ftp}' \\
-        --dest '${study_id}/${run_accession}'
+    dest='${study_id}/${run_accession}'
+    mkdir -p "\$dest"
+    shopt -s nullglob
+    found=0
+    for read in '${saved}'/*.fastq.gz '${saved}'/*.fq.gz '${saved}'/*.fastq; do
+        if [[ -f "\$read" ]]; then
+            cp -a "\$read" "\$dest/"
+            found=1
+        fi
+    done
+    if [[ "\$found" -eq 1 ]]; then
+        if [[ -f '${saved}/download.txt' ]]; then
+            cp -a '${saved}/download.txt' "\$dest/download.txt"
+        fi
+        echo "[download] reusing FASTQs already saved for ${run_accession}" >&2
+    else
+        python3 ${py} \\
+            --download-field '${fastq_ftp}' \\
+            --dest "\$dest"
+    fi
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
@@ -283,7 +304,24 @@ process FASTQC_EXPRESSION {
     fi
     mkdir -p ${run_accession}_fastqc
     # FastQC 0.13 accepts --outdir/--threads. The short -o flag was dropped.
-    fastqc --outdir ${run_accession}_fastqc --threads ${task.cpus} "\${files[@]}"
+    # One broken mate must not discard the report for the mate that reads.
+    kept=0
+    for read in "\${files[@]}"; do
+        stem=\$(basename "\$read")
+        stem=\${stem%.gz}
+        stem=\${stem%.fastq}
+        stem=\${stem%.fq}
+        if fastqc --outdir ${run_accession}_fastqc --threads ${task.cpus} "\$read"; then
+            kept=1
+        else
+            rm -f ${run_accession}_fastqc/\${stem}_fastqc.html ${run_accession}_fastqc/\${stem}_fastqc.zip
+            echo "[fastqc] \$read is not a readable FASTQ; leaving it out of this report" >&2
+        fi
+    done
+    if [[ "\$kept" -ne 1 ]]; then
+        echo "No readable FASTQ files in ${readdir}" >&2
+        exit 1
+    fi
     fastqc --version > versions.yml
     """
 }
@@ -329,10 +367,16 @@ process MULTIQC_EXPRESSION {
         fi
     done
     if [[ \${#salmon[@]} -gt 0 ]]; then
-        multiqc fastqc "\${salmon[@]}" --force -o . -n multiqc_report.html
+        multiqc fastqc "\${salmon[@]}" --force -o . -n multiqc_report.html --data-dir
     else
-        multiqc fastqc --force -o . -n multiqc_report.html
+        multiqc fastqc --force -o . -n multiqc_report.html --data-dir
     fi
+    # MultiQC 1.35 writes the tables only with --data-dir, and a report name
+    # can put them in multiqc_report_data rather than multiqc_data.
+    if [[ -d multiqc_report_data && ! -d multiqc_data ]]; then
+        mv multiqc_report_data multiqc_data
+    fi
+    # The curated page gets its own copy of the report; 12_expression is published only after success.
     python3 ${py} \\
         --iframe multiqc_report.html \\
         --out expression_qc.html \\
@@ -341,22 +385,89 @@ process MULTIQC_EXPRESSION {
     """
 }
 
-process SALMON_INDEX {
-    label 'process_high'
-    conda "${workflow.projectDir}/../conf/expression.yml"
-    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "salmon_index"
+process PLAN_SALMON_RUNS {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy'
 
     input:
-    path transcripts
+    path manifest
+    path species_yaml
+    path plan
+    val available
 
     output:
-    path "salmon_index", emit: index
+    path "quant_plan.tsv", emit: plan
     path "versions.yml", emit: versions
 
     script:
+    def py = file("${workflow.projectDir}/bin/expression_salmon.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_salmon.py")
+    }
     """
     set -euo pipefail
-    salmon index -t ${transcripts} -i salmon_index -k 31 --threads ${task.cpus}
+    python3 ${py} plan \\
+        --manifest ${manifest} \\
+        --species-yaml ${species_yaml} \\
+        --study-plan ${plan} \\
+        --available '${available}' \\
+        --default-species '${params.quant_species}' \\
+        --out quant_plan.tsv
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
+process SALMON_INDEX {
+    tag "${index_key}"
+    label 'process_high'
+    conda "${workflow.projectDir}/../conf/expression.yml"
+    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "salmon_index_*"
+
+    input:
+    tuple val(index_key), val(species_ids), path(transcripts, stageAs: 'tx/*'), val(genome_ids), path(genomes, stageAs: 'genome/*'), path(gffs, stageAs: 'gff/*')
+
+    output:
+    tuple val(index_key), path("salmon_index_${index_key}"), emit: index
+    path "salmon_index_${index_key}.transcripts.tsv", emit: transcripts
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_salmon.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_salmon.py")
+    }
+    def txFiles = transcripts instanceof List ? transcripts : [transcripts]
+    def genomeFiles = genomes instanceof List ? genomes : [genomes]
+    def txArgs = [species_ids, txFiles].transpose().collect { sp, f -> "--transcripts '${sp}=${f}'" }.join(' ')
+    def genomeArgs = genome_ids ? [genome_ids, genomeFiles].transpose().collect { sp, f -> "--genome '${sp}=${f}'" }.join(' ') : ''
+    """
+    set -euo pipefail
+    # Transcripts of every species in the graft, with each genome appended as decoys.
+    # Each species' GFF3 names the gene of each transcript.
+    gff_args=()
+    for gff in ${gffs}; do
+        if [[ "\$gff" == *.gff3 ]]; then
+            gff_args+=(--gff "\$gff")
+        fi
+    done
+    python3 ${py} gentrome \\
+        ${txArgs} \\
+        ${genomeArgs} \\
+        \${gff_args[@]+"\${gff_args[@]}"} \\
+        --out-fasta gentrome.fa \\
+        --out-decoys decoys.txt \\
+        --out-map salmon_index_${index_key}.transcripts.tsv
+    if [[ -s decoys.txt ]]; then
+        salmon index -t gentrome.fa -d decoys.txt -i salmon_index_${index_key} -k 31 --threads ${task.cpus}
+    else
+        echo "[salmon] no chromosome FASTA for ${index_key}; building the index without decoys" >&2
+        salmon index -t gentrome.fa -i salmon_index_${index_key} -k 31 --threads ${task.cpus}
+    fi
+    rm -f gentrome.fa
     salmon --version > versions.yml
     """
 }
@@ -369,28 +480,60 @@ process SALMON_QUANT {
     publishDir "${params.outdir}/12_expression/salmon", mode: 'copy', pattern: "*_quant"
 
     input:
-    path index
-    tuple val(study_id), val(run_accession), path(readdir)
+    tuple val(index_key), path(index), val(study_id), val(run_accession), path(readdir)
 
     output:
     tuple val(study_id), val(run_accession), path("${run_accession}_quant"), emit: quant
 
     script:
+    def py = file("${workflow.projectDir}/bin/expression_fastq.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_fastq.py")
+    }
     """
     set -euo pipefail
     shopt -s nullglob
     ones=( ${readdir}/*_1.fastq.gz ${readdir}/*_1.fq.gz )
     twos=( ${readdir}/*_2.fastq.gz ${readdir}/*_2.fq.gz )
-    singles=( ${readdir}/*.fastq.gz ${readdir}/*.fq.gz ${readdir}/*.fastq )
-    if [[ \${#ones[@]} -ge 1 && \${#twos[@]} -ge 1 ]]; then
-        salmon quant -i ${index} -l A -1 "\${ones[@]}" -2 "\${twos[@]}" \\
+    good1=()
+    good2=()
+    keep() {
+        if python3 ${py} --check-fastq "\$1"; then
+            return 0
+        fi
+        echo "[salmon] \$1 is not a readable FASTQ; leaving it out of this quantification" >&2
+        return 1
+    }
+    for read in "\${ones[@]}"; do
+        if keep "\$read"; then good1+=("\$read"); fi
+    done
+    for read in "\${twos[@]}"; do
+        if keep "\$read"; then good2+=("\$read"); fi
+    done
+    if [[ \${#good1[@]} -ge 1 && \${#good2[@]} -ge 1 ]]; then
+        salmon quant -i ${index} -l A -1 "\${good1[@]}" -2 "\${good2[@]}" \\
             -o ${run_accession}_quant --threads ${task.cpus}
-    elif [[ \${#singles[@]} -ge 1 ]]; then
-        salmon quant -i ${index} -l A -r "\${singles[@]}" \\
+    elif [[ \${#good1[@]} -ge 1 ]]; then
+        echo "[salmon] quantifying ${run_accession} single-end; the other mate is not a readable FASTQ" >&2
+        salmon quant -i ${index} -l A -r "\${good1[@]}" \\
+            -o ${run_accession}_quant --threads ${task.cpus}
+    elif [[ \${#good2[@]} -ge 1 ]]; then
+        echo "[salmon] quantifying ${run_accession} single-end; the other mate is not a readable FASTQ" >&2
+        salmon quant -i ${index} -l A -r "\${good2[@]}" \\
             -o ${run_accession}_quant --threads ${task.cpus}
     else
-        echo "No FASTQ files in ${readdir}" >&2
-        exit 1
+        singles=( ${readdir}/*.fastq.gz ${readdir}/*.fq.gz ${readdir}/*.fastq )
+        good=()
+        for read in "\${singles[@]}"; do
+            if keep "\$read"; then good+=("\$read"); fi
+        done
+        if [[ \${#good[@]} -ge 1 ]]; then
+            salmon quant -i ${index} -l A -r "\${good[@]}" \\
+                -o ${run_accession}_quant --threads ${task.cpus}
+        else
+            echo "No readable FASTQ files in ${readdir}" >&2
+            exit 1
+        fi
     fi
     """
 }
@@ -402,6 +545,7 @@ process COLLECT_SALMON_COUNTS {
     input:
     path quants
     path manifest
+    path quant_plan
 
     output:
     path "salmon_counts.tsv", emit: counts
@@ -419,6 +563,7 @@ process COLLECT_SALMON_COUNTS {
     python3 ${py} \\
         --quant ${quants} \\
         --manifest ${manifest} \\
+        --plan ${quant_plan} \\
         --species-id '${params.quant_species}' \\
         --counts salmon_counts.tsv \\
         --samples salmon_samples.tsv \\
@@ -471,6 +616,52 @@ process WRITE_EXPRESSION_HEATMAP {
     """
 }
 
+process WRITE_EXPRESSION_TIMECOURSE {
+    label 'process_low'
+    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "{timecourse.html,timecourse_profiles.tsv,timecourse_comparisons.tsv}"
+
+    input:
+    path counts
+    path samples
+    path targets
+    path plan
+
+    output:
+    path "timecourse.html", emit: html
+    path "timecourse_profiles.tsv", emit: profiles
+    path "timecourse_comparisons.tsv", emit: comparisons
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_timecourse.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_timecourse.py")
+    }
+    def outdirText = params.outdir.toString()
+    def reportDir = outdirText.startsWith("/")
+        ? "${outdirText}/11_curated"
+        : "${workflow.launchDir}/${outdirText}/11_curated"
+    """
+    set -euo pipefail
+    python3 ${py} \\
+        --counts ${counts} \\
+        --samples ${samples} \\
+        --targets ${targets} \\
+        --plan ${plan} \\
+        --max-gap 48 \\
+        --min-shared 3 \\
+        --out timecourse.html \\
+        --profiles timecourse_profiles.tsv \\
+        --comparisons timecourse_comparisons.tsv \\
+        --report-dir ${reportDir}
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
 process WRITE_EXPRESSION_NETWORK {
     label 'process_low'
     publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "network.html"
@@ -501,6 +692,8 @@ process WRITE_EXPRESSION_NETWORK {
         --modules ${modules} \\
         --targets ${targets} \\
         --plan ${plan} \\
+        --min-correlation ${params.expression_min_correlation} \\
+        --min-samples ${params.expression_min_samples} \\
         --out network.html \\
         --report-dir ${reportDir}
 

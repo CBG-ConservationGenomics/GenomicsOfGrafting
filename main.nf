@@ -48,11 +48,15 @@ def helpMessage() {
       --candidate_cds         optional characterized CDS FASTA; confirms the annotation CDS and protein.
                               Candidates missing from that file are looked up in the downloaded genome CDS.
       --outdir                Output directory
-      --reuse_outputs         Skip a step whose published files are already in --outdir (default: true)
-      --reuse_downloads       Skip download when 01_raw_proteomes already has that species (default: true)
-      --reuse_proteome_qc     Skip protein QC when 02_clean_proteomes already has that species (default: true)
-      --reuse_cds_qc          Skip CDS QC when 02_clean_cds already has that species (default: true)
-      --reuse_busco           Skip BUSCO when 02b_busco/<species> already has metrics (default: true)
+      --reuse_outputs         Skip a step whose published files match this run (default: true)
+      --reuse_downloads       Skip download when 01_raw_proteomes already has that species (default: true).
+                              False also repeats protein QC, CDS QC, BUSCO, and OrthoFinder.
+      --reuse_proteome_qc     Skip protein QC when 02_clean_proteomes already has that species (default: true).
+                              False also repeats CDS QC, BUSCO, and OrthoFinder.
+      --reuse_cds_qc          Skip CDS QC when 02_clean_cds already has that species (default: true).
+                              False also repeats the candidate CDS check and codon alignments.
+      --reuse_busco           Skip BUSCO when 02b_busco/<species> already has metrics (default: true).
+                              False also repeats OrthoFinder.
       --busco_min_complete    Min Complete BUSCO % to keep a species (default: 90)
       --busco_lineage         Default lineage (default: embryophyta_odb10)
       --busco_download_path   Shared BUSCO download/cache directory on the server
@@ -186,6 +190,37 @@ def applyLocalGenomes(List species, String yamlPath) {
     return species
 }
 
+def loadReusePlan(List speciesIds) {
+    def script = file("${projectDir}/bin/reuse_decisions.py").toString()
+    def cmd = [
+        "python3", script, "plan",
+        "--outdir", file(params.outdir).toAbsolutePath().toString(),
+        "--species", speciesIds.join(","),
+        "--genes", file(params.genes_of_interest).toAbsolutePath().toString(),
+        "--graft-matrix", file(params.graft_matrix).toAbsolutePath().toString(),
+        "--reuse-outputs", "${params.reuse_outputs}",
+        "--reuse-downloads", "${params.reuse_downloads}",
+        "--reuse-proteome-qc", "${params.reuse_proteome_qc}",
+        "--reuse-cds-qc", "${params.reuse_cds_qc}",
+        "--reuse-busco", "${params.reuse_busco}",
+        "--run-busco", "${params.run_busco}",
+        "--run-patterns", "${params.run_evolutionary_patterns || params.run_graft_phenotype}",
+    ]
+    def proc = new ProcessBuilder(cmd).start()
+    def stdout = new ByteArrayOutputStream()
+    def stderr = new ByteArrayOutputStream()
+    proc.consumeProcessOutput(stdout, stderr)
+    def code = proc.waitFor()
+    if (code != 0) {
+        error "Could not decide which published files to reuse.\n${stderr.toString('UTF-8')}"
+    }
+    def text = stdout.toString("UTF-8").trim()
+    if (!text) {
+        error "Could not decide which published files to reuse. The reuse plan was empty."
+    }
+    return new groovy.json.JsonSlurper().parseText(text)
+}
+
 def nonempty(path) {
     def f = file(path)
     return (f.exists() && f.size() > 0) ? f : null
@@ -227,7 +262,7 @@ def existingDownload(Map meta) {
 }
 
 def existingBusco(Map meta) {
-    if (!params.reuse_outputs || !params.reuse_busco) {
+    if (!ReuseHolder.plan?.busco) {
         return null
     }
     def dir = "${params.outdir}/02b_busco/${meta.id}"
@@ -247,13 +282,14 @@ def existingBusco(Map meta) {
 }
 
 def existingProteomeQc(Map meta) {
-    if (!params.reuse_outputs || !params.reuse_proteome_qc) {
+    if (!ReuseHolder.plan?.proteome_qc) {
         return null
     }
     def dir = "${params.outdir}/02_clean_proteomes"
     def fasta = nonempty("${dir}/${meta.id}.clean.faa")
     def idMap = nonempty("${dir}/${meta.id}.id_map.tsv")
-    if (!fasta || !idMap || !firstLine(idMap).contains("new_id")) {
+    // An id_map without gene_source predates one protein per gene for NCBI proteomes.
+    if (!fasta || !idMap || !firstLine(idMap).contains("new_id") || !firstLine(idMap).contains("gene_source")) {
         return null
     }
     return [fasta, idMap]
@@ -299,13 +335,13 @@ def orthogroupColumn(path) {
 def sameOrthogroups(stamp, table) {
     def want = orthogroupColumn(table)
     if (!want) {
-        return true
+        return false
     }
     if (!stamp) {
         return false
     }
     def have = new File(stamp.toString()).readLines().collect { it.trim() }.findAll { it } as Set
-    return have.containsAll(want)
+    return have == want
 }
 
 def idKeysOf(String seqId) {
@@ -366,23 +402,15 @@ def discard(channel) {
 }
 
 def existingOrthofinder() {
-    def root = new File(file("${params.outdir}/03_orthofinder/OrthoFinder").toString())
-    if (!params.reuse_outputs || !root.isDirectory()) {
+    def listed = ReuseHolder.plan?.orthofinder_dir
+    if (!listed) {
         return null
     }
-    def found = null
-    for (child in (root.listFiles() ?: [])) {
-        if (!child.isDirectory() || !child.name.startsWith('Results_')) {
-            continue
-        }
-        def groups = nonempty("${child}/Orthogroups/Orthogroups.tsv")
-        def alignments = new File(child, "MultipleSequenceAlignments")
-        def tree = nonempty("${child}/Species_Tree/SpeciesTree_rooted.txt")
-        if (groups && alignments.isDirectory() && tree) {
-            found = child
-        }
-    }
-    if (!found) {
+    def found = new File(listed.toString())
+    def groups = nonempty("${found}/Orthogroups/Orthogroups.tsv")
+    def alignments = new File(found, "MultipleSequenceAlignments")
+    def tree = nonempty("${found}/Species_Tree/SpeciesTree_rooted.txt")
+    if (!groups || !alignments.isDirectory() || !tree) {
         return null
     }
     def genes = new File(found, "Gene_Trees")
@@ -401,13 +429,17 @@ def existingOrthofinder() {
 def speciesIdsCurrent() {
     def prior = existingOrthofinder()
     if (!prior) {
-        return true
+        return false
     }
     return new File(prior.results.toString(), ".species_ids_short").exists()
 }
 
+def orthogroupsCurrent() {
+    return speciesIdsCurrent() && ReuseHolder.plan?.selection_current == true
+}
+
 def existingSelection() {
-    if (!speciesIdsCurrent()) {
+    if (!ReuseHolder.plan?.selection_current) {
         return null
     }
     def dir = "${params.outdir}/05_selected_orthogroups"
@@ -424,6 +456,9 @@ def existingSelection() {
 }
 
 def existingCandidateCheck() {
+    if (!ReuseHolder.plan?.candidate_cds_current) {
+        return null
+    }
     def dir = "${params.outdir}/05_selected_orthogroups"
     def summary = published("${dir}/candidate_cds_check.summary.txt")
     def report = published("${dir}/candidate_cds_check.tsv")
@@ -434,7 +469,7 @@ def existingCandidateCheck() {
 }
 
 def existingCodonAlignments() {
-    if (!speciesIdsCurrent()) {
+    if (!ReuseHolder.plan?.codon_current) {
         return null
     }
     def dir = "${params.outdir}/05b_codon_alignments"
@@ -447,7 +482,7 @@ def existingCodonAlignments() {
 }
 
 def existingIdentity() {
-    if (!speciesIdsCurrent()) {
+    if (!orthogroupsCurrent()) {
         return null
     }
     def dir = "${params.outdir}/06_percent_identity"
@@ -463,7 +498,7 @@ def existingIdentity() {
 }
 
 def existingReport() {
-    if (!speciesIdsCurrent()) {
+    if (!orthogroupsCurrent()) {
         return null
     }
     def dir = "${params.outdir}/07_tables"
@@ -476,7 +511,7 @@ def existingReport() {
 }
 
 def existingHandoff() {
-    if (!speciesIdsCurrent()) {
+    if (!orthogroupsCurrent()) {
         return null
     }
     def dir = new File(file("${params.outdir}/08_alphafold_inputs/alphafold_inputs").toString())
@@ -492,7 +527,7 @@ def existingHandoff() {
 }
 
 def existingCurated() {
-    if (!speciesIdsCurrent()) {
+    if (!orthogroupsCurrent()) {
         return null
     }
     def dir = "${params.outdir}/11_curated"
@@ -533,7 +568,7 @@ def existingCurated() {
 }
 
 def existingCdsQc(Map meta) {
-    if (!params.reuse_outputs || !params.reuse_cds_qc) {
+    if (!ReuseHolder.plan?.cds_qc) {
         return null
     }
     def dir = "${params.outdir}/02_clean_cds"
@@ -553,7 +588,7 @@ workflow {
 
     log.info "Using conf/server.config.example for database paths and options"
     if (params.reuse_outputs) {
-        log.info "A step whose files are already in ${params.outdir} is not run again. --reuse_outputs false runs every step."
+        log.info "A step is skipped only when its published files match this run. --reuse_outputs false runs every step."
     }
 
     def species_list = loadSpecies(params.species_yaml)
@@ -561,6 +596,13 @@ workflow {
         error "No species parsed from ${params.species_yaml}"
     }
     species_list = applyLocalGenomes(species_list, localGenomesPath())
+    ReuseHolder.plan = loadReusePlan(species_list.collect { it.id })
+    if (ReuseHolder.plan.early_reason) {
+        log.warn ReuseHolder.plan.early_reason.toString()
+    }
+    if (ReuseHolder.plan.orthofinder_reason) {
+        log.warn ReuseHolder.plan.orthofinder_reason.toString()
+    }
 
     Channel
         .fromList(species_list)
@@ -828,6 +870,9 @@ workflow {
     ch_gffs = ch_gff_split.select.collect()
 
     def selectionPrior = existingSelection()
+    if (!selectionPrior && ReuseHolder.plan.selection_reason) {
+        log.warn ReuseHolder.plan.selection_reason.toString()
+    }
     if (selectionPrior) {
         log.info "Reusing selected orthogroups: ${selectionPrior[0]}"
         ch_crosswalk = Channel.value(selectionPrior[2])
@@ -852,6 +897,9 @@ workflow {
     // FASTA is set, and a strict failure stops the run before annotation.
     if (params.candidate_cds) {
         def checkPrior = existingCandidateCheck()
+        if (!checkPrior && ReuseHolder.plan.candidate_reason) {
+            log.warn ReuseHolder.plan.candidate_reason.toString()
+        }
         if (checkPrior) {
             log.info "Reusing candidate CDS check: ${checkPrior[1]}"
             ch_candidate_report = Channel.value(checkPrior[1])
@@ -919,6 +967,9 @@ workflow {
 
     // Protein-MSA-guided codon alignments (for HyPhy / selection)
     def codonPrior = params.build_codon_alignments ? existingCodonAlignments() : null
+    if (!codonPrior && params.build_codon_alignments && ReuseHolder.plan.codon_reason) {
+        log.warn ReuseHolder.plan.codon_reason.toString()
+    }
     if (codonPrior) {
         log.info "Reusing codon alignments: ${codonPrior[0]}"
         ch_codon_dir = Channel.value(codonPrior[0])
@@ -945,14 +996,16 @@ workflow {
 
     // Extract only selected OG proteins for annotation
     def proteinsPrior = published("${params.outdir}/05_selected_orthogroups/selected_og_proteins.faa")
-    if (proteinsPrior && !speciesIdsCurrent()) {
+    if (proteinsPrior && existingOrthofinder() && !speciesIdsCurrent()) {
         log.warn "Selected proteins still use the long OrthoFinder species prefix; extracting them again"
+        proteinsPrior = null
+    } else if (proteinsPrior && !orthogroupsCurrent()) {
         proteinsPrior = null
     }
     def proteinOgs = published("${params.outdir}/05_selected_orthogroups/selected_og_proteins.ogs")
     def selectedTable = nonempty("${params.outdir}/05_selected_orthogroups/selected_orthogroups.tsv")
     if (proteinsPrior && !sameOrthogroups(proteinOgs, selectedTable)) {
-        log.warn "Selected proteins do not cover the current orthogroups; extracting them again"
+        log.warn "Selected proteins do not list the same orthogroups; extracting them again"
         proteinsPrior = null
     }
     if (proteinsPrior) {
@@ -970,6 +1023,13 @@ workflow {
     def ipsPrior = params.run_interproscan ? published("${params.outdir}/04_annotation/interproscan/interproscan.tsv") : null
     def signalpPrior = params.run_signalp ? published("${params.outdir}/04_annotation/signalp/signalp.tsv") : null
     def tmPrior = params.run_deeptmhmm ? published("${params.outdir}/04_annotation/deeptmhmm/deeptmhmm.tsv") : null
+    if (!proteinsPrior && (eggnogPrior || ipsPrior || signalpPrior || tmPrior)) {
+        log.warn "Annotations will be run again because the selected proteins are being extracted again"
+        eggnogPrior = null
+        ipsPrior = null
+        signalpPrior = null
+        tmPrior = null
+    }
     def annotationRan = false
     if (eggnogPrior) {
         log.info "Reusing eggNOG annotations: ${eggnogPrior}"
@@ -1013,9 +1073,12 @@ workflow {
     }
 
     def identityPrior = existingIdentity()
-    if (identityPrior && selectedTable && !orthogroupColumn(identityPrior[1]).containsAll(orthogroupColumn(selectedTable))) {
-        log.warn "Percent identity does not include every selected orthogroup; calculating it again"
-        identityPrior = null
+    if (identityPrior) {
+        def want = selectedTable ? orthogroupColumn(selectedTable) : [] as Set
+        if (!want || orthogroupColumn(identityPrior[1]) != want) {
+            log.warn "Percent identity does not list the same orthogroups; calculating it again"
+            identityPrior = null
+        }
     }
     if (identityPrior) {
         log.info "Reusing percent identity: ${identityPrior[1]}"
@@ -1035,9 +1098,12 @@ workflow {
     if (reportPrior && !identityPrior) {
         log.warn "Family tables predate the current percent identity; building them again"
         reportPrior = null
-    } else if (reportPrior && selectedTable && !orthogroupColumn(reportPrior[0]).containsAll(orthogroupColumn(selectedTable))) {
-        log.warn "Family tables do not include every selected orthogroup; building them again"
-        reportPrior = null
+    } else if (reportPrior) {
+        def want = selectedTable ? orthogroupColumn(selectedTable) : [] as Set
+        if (!want || orthogroupColumn(reportPrior[0]) != want) {
+            log.warn "Family tables do not list the same orthogroups; building them again"
+            reportPrior = null
+        }
     }
     if (reportPrior) {
         log.info "Reusing family tables: ${reportPrior[0]}"
@@ -1062,8 +1128,12 @@ workflow {
     // BEFORE the AlphaFold handoff, so folding can follow that evidence.
     def runPatterns = params.run_evolutionary_patterns || params.run_graft_phenotype
     def rankingPrior = runPatterns ? published("${params.outdir}/10_evolutionary_patterns/graft_candidate_ranking.tsv") : null
-    if (rankingPrior && !speciesIdsCurrent()) {
-        log.warn "Graft ranking was built from the long OrthoFinder species prefix; ranking the families again"
+    if (rankingPrior && (!ReuseHolder.plan.ranking_current || !speciesIdsCurrent())) {
+        if (ReuseHolder.plan.ranking_reason) {
+            log.warn ReuseHolder.plan.ranking_reason.toString()
+        } else if (!speciesIdsCurrent()) {
+            log.warn "Graft ranking was built from the long OrthoFinder species prefix; ranking the families again"
+        }
         rankingPrior = null
     }
     if (rankingPrior) {
@@ -1119,14 +1189,21 @@ workflow {
     }
 
     def handoffPrior = params.prepare_alphafold ? existingHandoff() : null
+    if (handoffPrior && runPatterns && !rankingPrior) {
+        if (!ReuseHolder.plan.ranking_reason) {
+            log.warn "Rebuilding the AlphaFold handoff because the evolutionary-pattern ranking is being calculated again"
+        }
+        handoffPrior = null
+    }
     if (handoffPrior && (!proteinsPrior || !identityPrior)) {
         log.warn "Rebuilding the AlphaFold handoff from the current proteins and percent identity"
         handoffPrior = null
     } else if (handoffPrior && proteinsPrior && selectedTable) {
         def covered = orthogroupsWithProtein(proteinsPrior, selectedTable)
         def staged = orthogroupColumn(file("${handoffPrior}/manifest.tsv"))
-        if (covered && !staged.containsAll(covered)) {
-            log.warn "AlphaFold handoff sequences cover ${staged.size()} of ${covered.size()} orthogroups that have a protein; rebuilding it"
+        def selectedOgs = orthogroupColumn(selectedTable)
+        if (!selectedOgs || staged != covered) {
+            log.warn "AlphaFold handoff sequences do not match the orthogroups that have a protein; rebuilding it"
             handoffPrior = null
         }
     }
@@ -1152,6 +1229,12 @@ workflow {
     // Channels left with no process are closed here. A value channel can be
     // read by every step that still runs, so only a fully skipped input is closed.
     def curatedPrior = existingCurated()
+    if (curatedPrior && runPatterns && !rankingPrior) {
+        if (!ReuseHolder.plan.ranking_reason) {
+            log.warn "Rebuilding the curated report because the evolutionary-pattern ranking is being calculated again"
+        }
+        curatedPrior = null
+    }
     if (curatedPrior && !reportPrior) {
         log.warn "Rebuilding the curated report so its alignments include the current orthogroups"
         curatedPrior = null

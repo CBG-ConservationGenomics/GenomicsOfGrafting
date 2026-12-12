@@ -1,0 +1,574 @@
+#!/usr/bin/env python3
+"""Compare characterized-gene time courses across species.
+
+Each series stays inside one study, one species, one control class, and one
+sampled side. The value at a measured hour is the mean log2(CPM + 1) of the
+replicates, then a z-score across that series. Spearman correlation uses only
+hours both series measured. A hour the other series measured can be filled by
+a straight line between neighboring samples when those samples are at most
+--max-gap hours apart. That fill-in is drawn and is not part of the
+correlation. Nothing is added before the first sample or after the last.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from collections import defaultdict
+from pathlib import Path
+
+from expression_common import locus_key, read_tsv, write_tsv
+from expression_heatmap import load_counts, log2_cpm
+from expression_network import spearman
+from write_summary_pages import esc, page, refresh_report_nav
+
+
+MAX_GAP_HOURS = 48.0
+MIN_SHARED = 3
+UNIT_HOURS = {
+    "h": 1.0,
+    "hr": 1.0,
+    "hrs": 1.0,
+    "hour": 1.0,
+    "hours": 1.0,
+    "hag": 1.0,
+    "d": 24.0,
+    "day": 24.0,
+    "days": 24.0,
+    "dag": 24.0,
+}
+PROFILE_FIELDS = (
+    "orthogroup",
+    "gene",
+    "locus_id",
+    "species_id",
+    "study_id",
+    "control_class",
+    "sampled_side",
+    "hour",
+    "log2_cpm",
+    "z",
+    "n_replicates",
+)
+COMPARISON_FIELDS = (
+    "orthogroup",
+    "gene_a",
+    "locus_a",
+    "species_a",
+    "study_a",
+    "gene_b",
+    "locus_b",
+    "species_b",
+    "study_b",
+    "control_class",
+    "sampled_side",
+    "shared_hours",
+    "n_shared",
+    "spearman",
+    "peak_hour_a",
+    "peak_hour_b",
+    "interpolated_a",
+    "interpolated_b",
+)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--counts", required=True)
+    parser.add_argument("--samples", required=True)
+    parser.add_argument("--targets", required=True)
+    parser.add_argument("--plan", default="")
+    parser.add_argument("--max-gap", type=float, default=MAX_GAP_HOURS)
+    parser.add_argument("--min-shared", type=int, default=MIN_SHARED)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--profiles", default="")
+    parser.add_argument("--comparisons", default="")
+    parser.add_argument("--report-dir", default="")
+    return parser.parse_args()
+
+
+def to_hours(value: str, unit: str) -> float | None:
+    """Clock time in hours after grafting. A range or an unknown unit is skipped."""
+    text = (value or "").strip()
+    kind = (unit or "").strip().lower().rstrip(".")
+    if not text or not kind:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    if number < 0 or math.isnan(number):
+        return None
+    factor = UNIT_HOURS.get(kind)
+    if factor is None:
+        return None
+    return round(number * factor, 4)
+
+
+def format_hour(hour: float) -> str:
+    if abs(hour - round(hour)) < 1e-6:
+        return str(int(round(hour)))
+    return f"{hour:.2f}".rstrip("0").rstrip(".")
+
+
+def _zscores(values: list[float]) -> list[float]:
+    if not values:
+        return []
+    mean = sum(values) / len(values)
+    variance = sum((value - mean) ** 2 for value in values) / len(values)
+    spread = math.sqrt(variance)
+    if spread == 0:
+        return [0.0 for _value in values]
+    return [(value - mean) / spread for value in values]
+
+
+def interpolated_z(measured: list[tuple[float, float]], hour: float, max_gap: float) -> float | None:
+    """Linear z-score between the neighboring measured hours, inside max_gap."""
+    earlier = [item for item in measured if item[0] < hour]
+    later = [item for item in measured if item[0] > hour]
+    if not earlier or not later:
+        return None
+    left = max(earlier, key=lambda item: item[0])
+    right = min(later, key=lambda item: item[0])
+    span = right[0] - left[0]
+    if span <= 0 or span > max_gap:
+        return None
+    fraction = (hour - left[0]) / span
+    return left[1] + fraction * (right[1] - left[1])
+
+
+def _control(row: dict) -> str:
+    named = (row.get("control_class") or "").strip()
+    if named:
+        return named
+    return (row.get("condition") or "").strip()
+
+
+def profiles_from(
+    counts: dict[str, dict[str, float]],
+    samples: list[str],
+    sheet: list[dict],
+    targets: list[dict],
+) -> list[dict]:
+    by_sample = {row.get("sample") or "": row for row in sheet}
+    by_locus: dict[str, dict] = {}
+    for target in targets:
+        key = locus_key(target.get("locus_id") or "")
+        if key and key not in by_locus:
+            by_locus[key] = target
+    libraries = []
+    for sample in samples:
+        libraries.append(sum(row.get(sample, 0.0) for row in counts.values()))
+    buckets: dict[tuple, dict[float, list[float]]] = defaultdict(lambda: defaultdict(list))
+    partners: dict[tuple, dict[str, list[str]]] = {}
+    for sample, library in zip(samples, libraries):
+        meta = by_sample.get(sample)
+        if meta is None or library <= 0:
+            continue
+        hour = to_hours(meta.get("time_value") or "", meta.get("time_unit") or "")
+        if hour is None:
+            continue
+        study = (meta.get("study_id") or "").strip()
+        species = (meta.get("species_id") or "").strip()
+        if not study or not species:
+            continue
+        control = _control(meta)
+        side = (meta.get("sampled_side") or "").strip()
+        for locus, target in by_locus.items():
+            if (target.get("species_id") or "").strip() != species:
+                continue
+            if locus not in counts:
+                continue
+            value = log2_cpm(counts[locus].get(sample, 0.0), library)
+            if value is None:
+                continue
+            key = (target.get("Orthogroup") or "", locus, study, species, control, side)
+            buckets[key][hour].append(value)
+            info = partners.setdefault(key, {"scion": [], "rootstock": []})
+            for field in ("scion", "rootstock"):
+                name = (meta.get(field) or "").strip()
+                if name and name not in info[field]:
+                    info[field].append(name)
+    built = []
+    for (orthogroup, locus, study, species, control, side), hours in buckets.items():
+        target = by_locus[locus]
+        points = []
+        for hour in sorted(hours):
+            values = hours[hour]
+            points.append(
+                {
+                    "hour": hour,
+                    "mean": sum(values) / len(values),
+                    "n": len(values),
+                }
+            )
+        scaled = _zscores([point["mean"] for point in points])
+        for point, score in zip(points, scaled):
+            point["z"] = score
+        built.append(
+            {
+                "orthogroup": orthogroup,
+                "gene": (target.get("gene") or "").strip(),
+                "locus": target.get("locus_id") or locus,
+                "study": study,
+                "species": species,
+                "control": control,
+                "side": side,
+                "binomial": (target.get("binomial") or "").strip(),
+                "scions": partners.get((orthogroup, locus, study, species, control, side), {}).get("scion", []),
+                "stocks": partners.get((orthogroup, locus, study, species, control, side), {}).get("rootstock", []),
+                "points": points,
+            }
+        )
+    built.sort(key=lambda item: (item["orthogroup"], item["species"], item["study"], item["locus"], item["control"], item["side"]))
+    return built
+
+
+def _measured(series: dict) -> list[tuple[float, float]]:
+    return [(point["hour"], point["z"]) for point in series["points"]]
+
+
+def _peak(series: dict) -> float | None:
+    if not series["points"]:
+        return None
+    best = max(series["points"], key=lambda point: (point["z"], -point["hour"]))
+    return best["hour"]
+
+
+def comparisons_from(series: list[dict], max_gap: float, min_shared: int) -> list[dict]:
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for item in series:
+        groups[(item["orthogroup"], item["control"], item["side"])].append(item)
+    rows = []
+    need = max(2, min_shared)
+    for group in groups.values():
+        for index, left in enumerate(group):
+            for right in group[index + 1 :]:
+                if not left["species"] or left["species"] == right["species"]:
+                    continue
+                pair = tuple(sorted((left, right), key=lambda item: (item["species"], item["study"], item["locus"])))
+                first, second = pair
+                shared = sorted({point["hour"] for point in first["points"]} & {point["hour"] for point in second["points"]})
+                if len(shared) < need:
+                    continue
+                left_z = {point["hour"]: point["z"] for point in first["points"]}
+                right_z = {point["hour"]: point["z"] for point in second["points"]}
+                correlation = spearman([left_z[hour] for hour in shared], [right_z[hour] for hour in shared])
+                first_measured = {point["hour"] for point in first["points"]}
+                second_measured = {point["hour"] for point in second["points"]}
+                first_z = _measured(first)
+                second_z = _measured(second)
+                filled_first = []
+                filled_second = []
+                for hour in sorted(second_measured - first_measured):
+                    if interpolated_z(first_z, hour, max_gap) is not None:
+                        filled_first.append(hour)
+                for hour in sorted(first_measured - second_measured):
+                    if interpolated_z(second_z, hour, max_gap) is not None:
+                        filled_second.append(hour)
+                peak_first = _peak(first)
+                peak_second = _peak(second)
+                rows.append(
+                    {
+                        "orthogroup": first["orthogroup"],
+                        "gene_a": first["gene"],
+                        "locus_a": first["locus"],
+                        "species_a": first["species"],
+                        "study_a": first["study"],
+                        "gene_b": second["gene"],
+                        "locus_b": second["locus"],
+                        "species_b": second["species"],
+                        "study_b": second["study"],
+                        "control": first["control"],
+                        "side": first["side"],
+                        "shared": shared,
+                        "spearman": correlation,
+                        "peak_a": peak_first,
+                        "peak_b": peak_second,
+                        "filled_a": filled_first,
+                        "filled_b": filled_second,
+                        "first": first,
+                        "second": second,
+                    }
+                )
+    rows.sort(
+        key=lambda item: (
+            item["orthogroup"],
+            -abs(item["spearman"]),
+            item["species_a"],
+            item["species_b"],
+            item["locus_a"],
+            item["locus_b"],
+        )
+    )
+    return rows
+
+
+def profile_rows(series: list[dict]) -> list[dict]:
+    rows = []
+    for item in series:
+        for point in item["points"]:
+            rows.append(
+                {
+                    "orthogroup": item["orthogroup"],
+                    "gene": item["gene"] or item["locus"],
+                    "locus_id": item["locus"],
+                    "species_id": item["species"],
+                    "study_id": item["study"],
+                    "control_class": item["control"],
+                    "sampled_side": item["side"],
+                    "hour": format_hour(point["hour"]),
+                    "log2_cpm": f"{point['mean']:.4f}",
+                    "z": f"{point['z']:.4f}",
+                    "n_replicates": str(point["n"]),
+                }
+            )
+    return rows
+
+
+def comparison_rows(rows: list[dict]) -> list[dict]:
+    written = []
+    for item in rows:
+        written.append(
+            {
+                "orthogroup": item["orthogroup"],
+                "gene_a": item["gene_a"] or item["locus_a"],
+                "locus_a": item["locus_a"],
+                "species_a": item["species_a"],
+                "study_a": item["study_a"],
+                "gene_b": item["gene_b"] or item["locus_b"],
+                "locus_b": item["locus_b"],
+                "species_b": item["species_b"],
+                "study_b": item["study_b"],
+                "control_class": item["control"],
+                "sampled_side": item["side"],
+                "shared_hours": ", ".join(format_hour(hour) for hour in item["shared"]),
+                "n_shared": str(len(item["shared"])),
+                "spearman": f"{item['spearman']:.4f}",
+                "peak_hour_a": "" if item["peak_a"] is None else format_hour(item["peak_a"]),
+                "peak_hour_b": "" if item["peak_b"] is None else format_hour(item["peak_b"]),
+                "interpolated_a": ", ".join(format_hour(hour) for hour in item["filled_a"]),
+                "interpolated_b": ", ".join(format_hour(hour) for hour in item["filled_b"]),
+            }
+        )
+    return written
+
+
+def graft_label(series: dict) -> str:
+    """Species in the graft: scion and rootstock when the sheet names them."""
+    scions = series.get("scions") or []
+    stocks = series.get("stocks") or []
+    if len(scions) == 1 and len(stocks) == 1:
+        if scions[0] == stocks[0]:
+            return f"{scions[0]} self-graft"
+        return f"{scions[0]} grafted to {stocks[0]}"
+    named = [*scions, *stocks]
+    if named:
+        return " × ".join(named)
+    if series.get("binomial"):
+        return series["binomial"]
+    return series.get("species") or ""
+
+
+def _chart(item: dict, max_gap: float) -> str:
+    first = item["first"]
+    second = item["second"]
+    first_z = _measured(first)
+    second_z = _measured(second)
+    first_hours = {hour for hour, _score in first_z}
+    second_hours = {hour for hour, _score in second_z}
+    plotted = []
+    for series, measured, other_hours, color in (
+        (first, first_z, second_hours, "#1b4332"),
+        (second, second_z, first_hours, "#8a3e2b"),
+    ):
+        dots = [{"hour": hour, "z": score, "filled": False} for hour, score in measured]
+        for hour in sorted(other_hours - {dot["hour"] for dot in dots}):
+            score = interpolated_z(measured, hour, max_gap)
+            if score is None:
+                continue
+            dots.append({"hour": hour, "z": score, "filled": True})
+        dots.sort(key=lambda dot: dot["hour"])
+        plotted.append(
+            {
+                "color": color,
+                "label": graft_label(series),
+                "gene": series["gene"] or series["locus"],
+                "measured": measured,
+                "dots": dots,
+            }
+        )
+    hours = [dot["hour"] for series in plotted for dot in series["dots"]]
+    scores = [dot["z"] for series in plotted for dot in series["dots"]]
+    if not hours:
+        return ""
+    low_h, high_h = min(hours), max(hours)
+    if high_h == low_h:
+        high_h = low_h + 1
+    low_z, high_z = min(scores), max(scores)
+    if high_z - low_z < 0.5:
+        mid = (low_z + high_z) / 2
+        low_z, high_z = mid - 0.5, mid + 0.5
+    width, height = 720, 220
+    left, right, top, bottom = 42, 16, 16, 32
+
+    def x_of(hour: float) -> float:
+        return left + (hour - low_h) / (high_h - low_h) * (width - left - right)
+
+    def y_of(score: float) -> float:
+        return top + (high_z - score) / (high_z - low_z) * (height - top - bottom)
+
+    parts = [
+        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{esc(plotted[0]["label"])} and {esc(plotted[1]["label"])}">'
+    ]
+    for series in plotted:
+        measured = series["measured"]
+        for (hour, score), (next_hour, next_score) in zip(measured, measured[1:]):
+            if next_hour - hour > max_gap:
+                continue
+            parts.append(
+                f'<line x1="{x_of(hour):.1f}" y1="{y_of(score):.1f}" x2="{x_of(next_hour):.1f}" y2="{y_of(next_score):.1f}" '
+                f'stroke="{series["color"]}" stroke-width="2"/>'
+            )
+        for dot in series["dots"]:
+            if dot["filled"]:
+                parts.append(
+                    f'<circle cx="{x_of(dot["hour"]):.1f}" cy="{y_of(dot["z"]):.1f}" r="4.5" fill="#fffdf8" stroke="{series["color"]}" stroke-width="2"/>'
+                )
+            else:
+                parts.append(
+                    f'<circle cx="{x_of(dot["hour"]):.1f}" cy="{y_of(dot["z"]):.1f}" r="4.5" fill="{series["color"]}"/>'
+                )
+    for hour in sorted({dot["hour"] for series in plotted for dot in series["dots"]}):
+        parts.append(
+            f'<text x="{x_of(hour):.1f}" y="{height - 8}" text-anchor="middle" font-size="11" fill="#5e584e">{esc(format_hour(hour))}</text>'
+        )
+    parts.append("</svg>")
+    legend = []
+    for series in plotted:
+        text = series["label"]
+        if series["gene"] and series["gene"] not in text:
+            text = f"{text} · {series['gene']}"
+        legend.append(
+            f'<span><i style="background:{series["color"]}"></i>{esc(text)}</span>'
+        )
+    return f'<p class="legend-pills">{"".join(legend)}</p>' + "".join(parts)
+
+
+def _panel(item: dict, citations: dict[str, str], max_gap: float) -> str:
+    def study_name(study: str) -> str:
+        return citations.get(study) or study
+
+    shared = ", ".join(format_hour(hour) for hour in item["shared"])
+    filled = sorted(set(item["filled_a"]) | set(item["filled_b"]))
+    filled_text = ", ".join(format_hour(hour) for hour in filled) if filled else "none"
+    left = graft_label(item["first"])
+    right = graft_label(item["second"])
+    gene_left = item["gene_a"] or item["locus_a"]
+    gene_right = item["gene_b"] or item["locus_b"]
+    genes = gene_left if gene_left == gene_right else f"{gene_left} and {gene_right}"
+    where = " · ".join(bit for bit in (item["control"], item["side"]) if bit)
+    title = genes
+    if item["orthogroup"]:
+        title = f"{item['orthogroup']} · {title}"
+    note = (
+        f"{left} ({study_name(item['study_a'])}) and {right} ({study_name(item['study_b'])}). "
+        f"Spearman {item['spearman']:.2f} on measured hours {shared}. "
+        f"Filled in, and not in the correlation: {filled_text}. "
+        f"Peak hours {format_hour(item['peak_a']) if item['peak_a'] is not None else '—'} and "
+        f"{format_hour(item['peak_b']) if item['peak_b'] is not None else '—'}."
+    )
+    if where:
+        note = f"{where}. " + note
+    return (
+        '<section class="panel">'
+        f"<h2>{esc(title)}</h2>"
+        f'<p class="note">{esc(note)}</p>'
+        f"{_chart(item, max_gap)}</section>"
+    )
+
+
+def render(series: list[dict], rows: list[dict], plan: list[dict], max_gap: float, min_shared: int) -> str:
+    citations = {}
+    for row in plan:
+        study = (row.get("study_id") or "").strip()
+        if study:
+            citations[study] = (row.get("citation") or "").strip() or study
+    gap = format_hour(max_gap)
+    lede = (
+        "Shape of each characterized gene across species, for one control class and one sampled side. "
+        f"Spearman uses hours both species measured, and at least {min_shared} of them. "
+        f"An open circle is a straight line between neighboring samples at most {gap} hours apart. "
+        "It is not in the correlation. A longer gap is left open, and no value is added outside the measured span."
+    )
+    if not series:
+        body = (
+            '<section class="panel"><p class="note">No sample has both time_value and time_unit. '
+            "Use hours (h, HAG) or days (d, DAG) after grafting. A range such as 6-240 is not a sample time.</p></section>"
+        )
+    elif not rows:
+        body = (
+            '<section class="panel"><p class="note">No orthogroup has two species with at least '
+            f"{min_shared} hours that both studies measured, in the same control class and sampled side.</p></section>"
+        )
+    else:
+        table_rows = []
+        for item in rows:
+            table_rows.append(
+                "<tr>"
+                f"<td>{esc(item['orthogroup'])}</td>"
+                f"<td>{esc(item['gene_a'] or item['locus_a'])}</td>"
+                f"<td>{esc(graft_label(item['first']))}</td>"
+                f"<td>{esc(citations.get(item['study_a'], item['study_a']))}</td>"
+                f"<td>{esc(item['gene_b'] or item['locus_b'])}</td>"
+                f"<td>{esc(graft_label(item['second']))}</td>"
+                f"<td>{esc(citations.get(item['study_b'], item['study_b']))}</td>"
+                f"<td>{esc(item['control'])}</td>"
+                f"<td>{item['spearman']:.2f}</td>"
+                f"<td>{esc(', '.join(format_hour(hour) for hour in item['shared']))}</td>"
+                "</tr>"
+            )
+        table = (
+            '<section class="panel"><h2>Shared hours</h2>'
+            '<div class="scroller"><table><thead><tr>'
+            "<th>Orthogroup</th><th>Gene</th><th>Graft</th><th>Study</th>"
+            "<th>Gene</th><th>Graft</th><th>Study</th><th>Class</th><th>Spearman</th><th>Hours</th>"
+            f"</tr></thead><tbody>{''.join(table_rows)}</tbody></table></div></section>"
+        )
+        body = table + "".join(_panel(item, citations, max_gap) for item in rows)
+    return page(
+        "Time courses",
+        "Time courses",
+        lede,
+        "timecourse",
+        body,
+        "Counts are not pooled across studies. The correlation is the similarity of the two shapes, not a shared fold change.",
+    )
+
+
+def main() -> None:
+    args = parse_args()
+    counts, samples = load_counts(args.counts)
+    sheet = read_tsv(args.samples)
+    targets = read_tsv(args.targets)
+    plan = read_tsv(args.plan) if args.plan else []
+    series = profiles_from(counts, samples, sheet, targets)
+    rows = comparisons_from(series, args.max_gap, args.min_shared)
+    html = render(series, rows, plan, args.max_gap, max(2, args.min_shared))
+    dest = Path(args.out)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(html)
+    if args.profiles:
+        write_tsv(args.profiles, profile_rows(series), PROFILE_FIELDS)
+    if args.comparisons:
+        write_tsv(args.comparisons, comparison_rows(rows), COMPARISON_FIELDS)
+    if args.report_dir:
+        report = Path(args.report_dir)
+        report.mkdir(parents=True, exist_ok=True)
+        (report / "timecourse.html").write_text(html)
+        refresh_report_nav(report)
+    print(f"[expression_timecourse] {len(series)} series, {len(rows)} comparisons -> {dest}")
+
+
+if __name__ == "__main__":
+    main()

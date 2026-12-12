@@ -143,7 +143,7 @@ Sly|Solanum_lycopersicum|Solyc01g000570.3.1
 
 so OrthoFinder and downstream tools keep species identity in the sequence header. Original IDs are retained in `*.id_map.tsv`.
 
-To read files that are already on the server, copy `conf/local_genomes.example.yaml` to `conf/local_genomes.yaml` and list each species id with its protein, CDS, and optional GFF path. The pipeline uses that file when it is present. It is not committed. A species in the file is staged from those paths. A species that is not listed is still downloaded from `conf/species.yaml`. An id that is not already in `conf/species.yaml` needs `genus` and `species` in the local file. If that species is already in the output directory, pass `--reuse_downloads false` once so the local files replace the earlier copy.
+To read files that are already on the server, copy `conf/local_genomes.example.yaml` to `conf/local_genomes.yaml` and list each species id with its protein, CDS, and optional GFF path. The pipeline uses that file when it is present. It is not committed. A species in the file is staged from those paths. A species that is not listed is still downloaded from `conf/species.yaml`. An id that is not already in `conf/species.yaml` needs `genus` and `species` in the local file. If that species is already in the output directory, pass `--reuse_downloads false` once so the local files replace the earlier copy. Protein QC, BUSCO, and OrthoFinder run again with that download.
 
 ```yaml
 - id: Nbe
@@ -162,17 +162,18 @@ To read files that are already on the server, copy `conf/local_genomes.example.y
 - Each download writes `<species>.provenance.tsv`: the accession or URL, the file taken from the package, the organism and annotation the source reported, the protein count, and an MD5  
 - An NCBI package whose organism does not match the configured genus stops the download  
 - Gzip/bzip2 detected by magic bytes and decompressed  
-- Keep longest isoform; optionally drop alt-haplotig proteins (GFF/ID patterns)  
+- Keep one protein per gene, the longest. OrthoFinder and every later step read only that protein. The gene comes from the GFF3 CDS rows that name each protein (NCBI `XP_`/`NP_` ids), then from a gene or locus tag in the FASTA header, then from the protein id (`Solyc…`, `Niben…`). `id_map.tsv` records that gene in `gene_key` and where it came from in `gene_source`  
+- Optionally drop alt-haplotig proteins (GFF/ID patterns)  
 - Output: `results/01_raw_proteomes/`, `results/02_clean_proteomes/`
-- If `<species>.proteins.faa`, `.cds.fna`, `.gff3`, and `.provenance.tsv` are already in `01_raw_proteomes/`, that species is not downloaded again. The chromosome FASTA is `<species>.genome.fna` in the same folder. When that file is missing, the next run fetches it without repeating the proteome download. `--reuse_downloads false` fetches them again.
-- If `<species>.clean.faa` and `<species>.id_map.tsv` are already in `02_clean_proteomes/`, protein QC is skipped. `--reuse_proteome_qc false` runs it again.
+- If `<species>.proteins.faa`, `.cds.fna`, `.gff3`, and `.provenance.tsv` are already in `01_raw_proteomes/`, that species is not downloaded again. The chromosome FASTA is `<species>.genome.fna` in the same folder. When that file is missing, the next run fetches it without repeating the proteome download. `--reuse_downloads false` fetches them again and also re-runs protein QC, CDS QC, BUSCO, and OrthoFinder.
+- If `<species>.clean.faa` and `<species>.id_map.tsv` are already in `02_clean_proteomes/`, protein QC is skipped. `--reuse_proteome_qc false` runs it again, and BUSCO, CDS QC, and OrthoFinder with it. An `id_map.tsv` without a `gene_source` column was written before one protein per gene used the GFF, so protein QC, CDS QC, BUSCO, and OrthoFinder run again.
 
 ### 3. CDS QC
 
 - Retain CDS matching cleaned proteins via id map  
 - If the download is cDNA/transcript (Nben), find the ORF that translates to the protein  
 - Output: `results/02_clean_cds/`
-- If `<species>.cds_qc_report.tsv` is already in `02_clean_cds/`, CDS QC is skipped and `<species>.clean.cds.fna` is reused when it exists. `--reuse_cds_qc false` runs it again.
+- If `<species>.cds_qc_report.tsv` is already in `02_clean_cds/`, CDS QC is skipped and `<species>.clean.cds.fna` is reused when it exists. `--reuse_cds_qc false` runs it again, and the candidate CDS check and codon alignments with it.
 
 ### 4. BUSCO gate
 
@@ -182,8 +183,8 @@ To read files that are already on the server, copy `conf/local_genomes.example.y
 - Failing species are excluded from OrthoFinder onward  
 - Pipeline errors if fewer than `--busco_min_species` (default 2) pass  
 - Output: `results/02b_busco/`
-- If `02b_busco/<species>/<species>.busco_metrics.tsv` and `busco_status.txt` are already present, BUSCO is not run again for that species. The saved pass/fail is reused, so change `--busco_min_complete` only with `--reuse_busco false`.
-- Later steps are skipped the same way when their published files are already in `--outdir`. OrthoFinder looks for `03_orthofinder/OrthoFinder/Results_*`. Selection looks for `05_selected_orthogroups/selected_orthogroups.tsv`. EggNOG, InterProScan, SignalP, and DeepTMHMM look for their tables under `04_annotation/`. Percent identity, the family tables, the evolutionary-patterns ranking, the AlphaFold handoff, and `11_curated/index.html` are reused when those files are present. A candidate CDS summary is reused only when its first line is `pass`, so a failed check is run again. `--reuse_outputs false` runs every step again. Delete one step's folder when its inputs have changed and that step should be repeated.
+- If `02b_busco/<species>/<species>.busco_metrics.tsv` and `busco_status.txt` are already present, BUSCO is not run again for that species. The saved pass/fail is reused, so change `--busco_min_complete` only with `--reuse_busco false`. That flag also runs OrthoFinder again.
+- A later step is skipped only when its published files are already in `--outdir` and still match the inputs of this run. OrthoFinder is reused from the newest complete `03_orthofinder/OrthoFinder/Results_*` directory, and only when that directory lists the species this run will include. Selection is reused only when it recorded the current gene list. The evolutionary-pattern ranking is reused only when it recorded the current graft table and the same orthogroups. Percent identity, the family tables, the selected proteins, annotations, the AlphaFold handoff, and the curated report are reused only for that same orthogroup set. A removed family is not kept, and a missing selected-orthogroup table is not treated as a match. The candidate CDS check is reused only when selection and CDS QC are reused and its first line is `pass`. Deleting `03_orthofinder` runs OrthoFinder again and does not keep selection, identity, the family tables, the ranking, the handoff, or the curated report from the previous orthogroup ids. The first resume after these checks were added selects orthogroups again and, when evolutionary patterns are on, calculates the ranking again, so those steps can record the gene list and the graft table. `--reuse_outputs false` runs every step again.
 
 ### 5. OrthoFinder
 
@@ -412,7 +413,7 @@ nextflow run workflows/expression.nf -profile hpc,conda -resume \
   --outdir test_out8
 ```
 
-FASTQs go to `12_expression/reads/`. Each ENA URL is tried as https, then http, then ftp, and a partial file is continued. Counts are Salmon `NumReads` summed by locus, in `salmon_counts.tsv`. `expression.html` is one heatmap per experiment: characterized genes by sample, colored by log2(CPM + 1). A dot means that locus was not in the count matrix. `network.html` is the Spearman page. It draws that correlation neighborhood for the same counts: one study at a time, a characterized gene or neighborhood in focus, and a control for how many of the strongest links to show. That graph is not a WGCNA module. Both pages are copied to `11_curated/`. When reads are downloaded, FastQC and MultiQC write `expression_qc.html` (navigation label Read QC): reads per sample, and, if Salmon also ran, the percent that mapped. That page is copied to `11_curated/` as well. A count matrix supplied with `--counts` does not invent those FASTQ checks. WGCNA runs in R on each study that has at least 15 samples (`--wgcna_min_samples`), one study at a time, and writes `wgcna.html`. The page lists which studies ran, which were skipped, the module of each characterized gene, and the eigengene correlations. It also draws each module from the signed adjacency at the soft-threshold power chosen inside that study. Grey is unassigned and is not linked. `wgcna_edges.tsv` holds those edges. The first WGCNA run builds a conda environment from `conf/wgcna.yml`. A smaller study is skipped and listed. The Spearman page stays in place.
+FASTQs go to `12_expression/reads/`. Each ENA URL is tried as https, then http, then ftp, and a partial file is continued. Salmon builds one index per species set from `01_raw_proteomes/<species>.cds.fna`, with that species' chromosome FASTA appended as decoys. A heterograft whose `scion` and `rootstock` name two configured species is quantified against both transcriptomes and becomes one count column per species. Counts are Salmon `NumReads` summed by locus, in `salmon_counts.tsv`. `expression.html` is one heatmap per study and species: the heading names the species, and the rows are the characterized genes of that species, colored by log2(CPM + 1). A dot means that locus was not in the count matrix. `timecourse.html` compares the z-scored shape of an orthogroup across species at the hours both studies measured. A missing hour is filled in only between neighboring samples at most 48 hours apart, and that point is not part of the correlation. `network.html` is the Spearman page. It draws that correlation neighborhood for the same counts: one study and species at a time, named in the study menu and in the caption, a characterized gene or neighborhood in focus, and a control for how many of the strongest links to show. That graph is not a WGCNA module. Both pages are copied to `11_curated/`. When reads are downloaded, FastQC and MultiQC write `expression_qc.html` (navigation label Read QC): reads per sample, and, if Salmon also ran, the percent that mapped. That page is copied to `11_curated/` as well. A count matrix supplied with `--counts` does not invent those FASTQ checks. WGCNA runs in R on each study that has at least 15 samples (`--wgcna_min_samples`), one study at a time, and writes `wgcna.html`. The page lists which studies ran, which were skipped, the module of each characterized gene, and the eigengene correlations. It also draws each module from the signed adjacency at the soft-threshold power chosen inside that study. Grey is unassigned and is not linked. `wgcna_edges.tsv` holds those edges. The first WGCNA run builds a conda environment from `conf/wgcna.yml`. A smaller study is skipped and listed. The Spearman page stays in place.
 
 Differential expression runs on those counts only after `control_class` is filled. Copy `sample_manifest.generated.tsv`, set each union or flank sample to `intact`, `wound`, `homograft`, `compatible_heterograft`, or `incompatible_heterograft`, and resume with `--sample_manifest`. Contrasts stay separate. They are not pooled into one graft-versus-control test. The Spearman page does not use that column. WGCNA still writes modules without it, and writes the eigengene-versus-class table once the column is filled. Promoter motif counts use `01_raw_proteomes/<species>.genome.fna` and the GFF from that same assembly. When `11_curated/candidates.html` already exists, this workflow rewrites it so each family shows that gene's strongest contrast, Spearman neighborhood, and promoter counts beside the sequence differences and the structure comparison. Details are in [`docs/expression.md`](docs/expression.md).
 
@@ -432,11 +433,11 @@ These defaults come from `nextflow.config`. `conf/server.config.example` is load
 | `--candidate_cds_strict` | `true` | Stop the run when the check fails |
 | `--species_yaml` | `conf/species.yaml` | Species / download config |
 | `--local_genomes` | `conf/local_genomes.yaml` when that file exists | Species ids and local protein, CDS, and GFF paths |
-| `--reuse_outputs` | `true` | Skip any step whose published files are already in `--outdir` |
-| `--reuse_downloads` | `true` | Skip download when that species is already in `01_raw_proteomes/` |
-| `--reuse_proteome_qc` | `true` | Skip protein QC when `02_clean_proteomes/` already has the cleaned FASTA and id map |
-| `--reuse_cds_qc` | `true` | Skip CDS QC when `02_clean_cds/` already has the QC report |
-| `--reuse_busco` | `true` | Skip BUSCO when that species already has metrics and a pass/fail status |
+| `--reuse_outputs` | `true` | Skip a step whose published files match this run. A changed gene list, species list, or graft table repeats the steps that read it |
+| `--reuse_downloads` | `true` | Skip download when that species is already in `01_raw_proteomes/`. False also repeats protein QC, CDS QC, BUSCO, and OrthoFinder |
+| `--reuse_proteome_qc` | `true` | Skip protein QC when `02_clean_proteomes/` already has the cleaned FASTA and id map. False also repeats CDS QC, BUSCO, and OrthoFinder |
+| `--reuse_cds_qc` | `true` | Skip CDS QC when `02_clean_cds/` already has the QC report. False also repeats the candidate CDS check and codon alignments |
+| `--reuse_busco` | `true` | Skip BUSCO when that species already has metrics and a pass/fail status. False also repeats OrthoFinder |
 | `--busco_min_complete` | `90` | Min Complete % to keep a species |
 | `--busco_lineage` | `embryophyta_odb10` | Default BUSCO lineage |
 | `--reference_species_id` | `auto` | Fallback species if the characterized protein is absent from the alignment |
@@ -459,7 +460,9 @@ These defaults come from `nextflow.config`. `conf/server.config.example` is load
 | `--expression_min_correlation` | `0.7` | Absolute Spearman correlation kept on the Spearman page |
 | `--expression_min_samples` | `6` | Minimum samples for a Spearman edge |
 | `--download_reads` | `false` | Fetch SRA FASTQs for the expression workflow and run FastQC and MultiQC |
-| `--quantify` | `false` | Salmon quantification. Requires `--transcripts` and `--quant_species` |
+| `--quantify` | `false` | Salmon quantification. Transcripts come from `01_raw_proteomes/<species>.cds.fna`; `--transcripts` replaces that file for `--quant_species` |
+| `--quant_species` | `''` | Species id for a run whose scion, rootstock, ENA organism, and study species are all unknown |
+| `--salmon_decoys` | `true` | Append each species' `*.genome.fna` to its Salmon index as decoys |
 
 Database paths and any of the options above can be set in `conf/server.config.example`. The matching flags are `--eggnog_data_dir`, `--interproscan_dir`, `--signalp_bin`, `--deeptmhmm_bin`, `--busco_download_path`, and `--usalign_bin`.
 
@@ -482,7 +485,7 @@ Database paths and any of the options above can be set in `conf/server.config.ex
 | `10_evolutionary_patterns/` | Selection, convergence, ancestral reconstruction, divergence, and ranking (before the handoff) |
 | `08_alphafold_inputs/` | GPU handoff package (written last; folder number kept) |
 | `09_structure_comparison/` | RMSD, substitutions, superimposed PDBs (after GPU folding) |
-| `11_curated/` | Family report (`index.html`), genomes, protein and codon alignments, structure viewer and comparisons (`structures.html`, `structure_comparisons.html`), candidates (`candidates.html`), and the expression pages (`expression.html`, `expression_qc.html` as Read QC, `network.html` as Spearman, `wgcna.html`) |
+| `11_curated/` | Family report (`index.html`), genomes, protein and codon alignments, structure viewer and comparisons (`structures.html`, `structure_comparisons.html`), candidates (`candidates.html`), and the expression pages (`expression.html`, `expression_qc.html` as Read QC, `timecourse.html` as Time courses, `network.html` as Spearman, `wgcna.html`) |
 | `12_expression/` | Graft-junction study plan, candidate gene targets, expression heatmaps, the Spearman neighborhood, the WGCNA module page and `wgcna_edges.tsv`, and other expression results when counts or a genome are provided |
 
 ---

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import gzip
+import io
 import json
 import sys
 import tempfile
@@ -15,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
 import expression_common as common  # noqa: E402
 import expression_de  # noqa: E402
+import expression_fastq  # noqa: E402
 import expression_heatmap  # noqa: E402
 import expression_qc_page  # noqa: E402
 import expression_manifest  # noqa: E402
@@ -24,8 +27,10 @@ import expression_quant  # noqa: E402
 import expression_plan  # noqa: E402
 import expression_promoters  # noqa: E402
 import expression_runs  # noqa: E402
+import expression_salmon  # noqa: E402
 import expression_summary  # noqa: E402
 import expression_targets  # noqa: E402
+import expression_timecourse  # noqa: E402
 import expression_wgcna  # noqa: E402
 
 
@@ -414,6 +419,24 @@ class RunResolutionTest(unittest.TestCase):
         self.assertEqual(slept.call_count, (attempts - 1) * 3)
 
 
+class FastqCheckTest(unittest.TestCase):
+    def test_a_truncated_gzip_is_not_a_fastq(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SRR6312354_2.fastq.gz"
+            path.write_bytes(b"\x1f\x8b" + b"\x00" * 20)
+            self.assertFalse(expression_fastq.readable_fastq(path))
+            buffer = io.BytesIO()
+            with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as handle:
+                handle.write(b"@r1\nACGT\n+\nIIII\n")
+            path.write_bytes(buffer.getvalue())
+            self.assertTrue(expression_fastq.readable_fastq(path))
+            buffer = io.BytesIO()
+            with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as handle:
+                handle.write(b"@r1\nACGT\n@SRR6312354.884250GCAAGACCAGTCATC\nIIII\n")
+            path.write_bytes(buffer.getvalue())
+            self.assertFalse(expression_fastq.readable_fastq(path))
+
+
 class ContrastTest(unittest.TestCase):
     def test_named_graft_contrasts_stay_separate(self) -> None:
         members = [
@@ -456,10 +479,13 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(by_study["melnyk2018"]["tissue_class"], "flanks")
         self.assertEqual(by_study["melnyk2018"]["control_class"], "")
         self.assertEqual(by_study["miao2021"]["eligibility"], "unavailable")
-        curated = dict(rows[0], control_class="homograft", eligibility="formal")
+        curated = dict(rows[0], control_class="homograft", eligibility="formal", time_value="24", time_unit="HAG", sampled_side="both")
         samples = expression_manifest.samples_from_manifest([curated], "Ath")
         self.assertEqual(samples[0]["condition"], "homograft")
         self.assertEqual(samples[0]["species_id"], "Ath")
+        self.assertEqual(samples[0]["time_value"], "24")
+        self.assertEqual(samples[0]["time_unit"], "HAG")
+        self.assertEqual(samples[0]["sampled_side"], "both")
 
 
 class QuantAggregateTest(unittest.TestCase):
@@ -472,10 +498,126 @@ class QuantAggregateTest(unittest.TestCase):
             header = "Name\tLength\tEffectiveLength\tTPM\tNumReads\n"
             (first / "quant.sf").write_text(header + "AT1G01010.1\t100\t80\t10\t4\nAT1G01010.2\t100\t80\t5\t6\n")
             (second / "quant.sf").write_text(header + "AT1G01010.1\t100\t80\t1\t1.5\n")
-            genes, runs, matrix, _qc = expression_quant.aggregate([first, second])
+            genes, columns, matrix, _qc = expression_quant.aggregate([first, second])
         self.assertEqual(genes, ["AT1G01010"])
-        self.assertEqual(runs, ["SRR1", "SRR2"])
+        self.assertEqual([column for column, _run, _species in columns], ["SRR1", "SRR2"])
         self.assertEqual(matrix, [[10.0, 1.5]])
+
+    def test_a_heterograft_run_becomes_one_column_per_species(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            graft = Path(tmp) / "SRR9_quant"
+            graft.mkdir()
+            header = "Name\tLength\tEffectiveLength\tTPM\tNumReads\n"
+            (graft / "quant.sf").write_text(
+                header
+                + "Ath|NP_1.1|AT1G01010\t100\t80\t10\t4\n"
+                + "Ath|NP_2.1|AT1G01010\t100\t80\t5\t6\n"
+                + "Sly|Solyc04g078650.4.1|SOLYC04G078650\t100\t80\t5\t30\n"
+            )
+            manifest = [
+                {
+                    "run_accession": "SRR9",
+                    "study_id": "graft",
+                    "eligibility": "needs_curation",
+                    "control_class": "compatible_heterograft",
+                    "scion": "Arabidopsis thaliana",
+                    "rootstock": "Solanum lycopersicum",
+                }
+            ]
+            genes, columns, matrix, qc = expression_quant.aggregate([graft], {"SRR9": ["Ath", "Sly"]})
+            samples = expression_quant.sample_rows(manifest, columns, "")
+        self.assertEqual(genes, ["AT1G01010", "SOLYC04G078650"])
+        self.assertEqual(columns, [("SRR9_Ath", "SRR9", "Ath"), ("SRR9_Sly", "SRR9", "Sly")])
+        self.assertEqual(matrix, [[10.0, 0.0], [0.0, 30.0]])
+        self.assertEqual(qc[0]["reads_by_species"], "Ath=10.0;Sly=30.0")
+        self.assertEqual([(row["sample"], row["species_id"]) for row in samples], [("SRR9_Ath", "Ath"), ("SRR9_Sly", "Sly")])
+        self.assertEqual({row["condition"] for row in samples}, {"compatible_heterograft"})
+
+
+class SalmonPlanTest(unittest.TestCase):
+    SPECIES = [
+        {"id": "Ath", "genus": "Arabidopsis", "species": "thaliana"},
+        {"id": "Sly", "genus": "Solanum", "species": "lycopersicum"},
+        {"id": "Nbe", "genus": "Nicotiana", "species": "benthamiana"},
+    ]
+
+    def test_runs_are_routed_by_scion_rootstock_then_organism(self) -> None:
+        manifest = [
+            {"study_id": "s", "run_accession": "R1", "scion": "Arabidopsis thaliana", "rootstock": "Solanum lycopersicum"},
+            {"study_id": "s", "run_accession": "R2", "scion": "Ath", "rootstock": "Ath"},
+            {"study_id": "s", "run_accession": "R3", "scientific_name": "Solanum lycopersicum"},
+            {"study_id": "s", "run_accession": "R4", "scion": "Nicotiana benthamiana", "rootstock": "Arabidopsis thaliana"},
+            {"study_id": "s", "run_accession": "R5", "scientific_name": "plant metagenome"},
+            {"study_id": "t", "run_accession": "R6"},
+        ]
+        rows = expression_salmon.plan_runs(
+            manifest, self.SPECIES, [{"study_id": "t", "species_ids": "Ath"}], {"Ath", "Sly"}, ""
+        )
+        by_run = {row["run_accession"]: row for row in rows}
+        self.assertEqual(by_run["R1"]["index_key"], "Ath_Sly")
+        self.assertEqual(by_run["R1"]["species_source"], "scion and rootstock")
+        self.assertEqual(by_run["R2"]["index_key"], "Ath")
+        self.assertEqual(by_run["R3"]["index_key"], "Sly")
+        self.assertEqual(by_run["R3"]["species_source"], "ENA organism")
+        self.assertEqual(by_run["R4"]["index_key"], "Ath")
+        self.assertIn("no transcripts for Nbe", by_run["R4"]["note"])
+        self.assertEqual(by_run["R5"]["index_key"], "")
+        self.assertEqual(by_run["R6"]["index_key"], "Ath")
+        self.assertEqual(by_run["R6"]["species_source"], "study")
+
+    def test_gentrome_names_species_transcript_and_gene_and_lists_decoys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ath = root / "Ath.cds.fna"
+            ath.write_text(
+                ">lcl|NC_003070.9_cds_NP_171609.1_1 [gene=NAC001] [locus_tag=AT1G01010] [protein_id=NP_171609.1]\nATGAAA\n"
+            )
+            sly = root / "Sly.cds.fna"
+            sly.write_text(">Solyc04g078650.4.1 WOX4\nATGCCC\n")
+            genome = root / "Ath.genome.fna"
+            genome.write_text(">NC_003070.9 Arabidopsis chromosome 1\nACGTACGT\n")
+            out = root / "gentrome.fa"
+            decoys = root / "decoys.txt"
+            table = root / "map.tsv"
+            n_tx, n_decoys = expression_salmon.write_gentrome(
+                [("Ath", ath), ("Sly", sly)], [("Ath", genome)], out, decoys, table
+            )
+            headers = [line for line in out.read_text().splitlines() if line.startswith(">")]
+            decoy_names = decoys.read_text().split()
+        self.assertEqual((n_tx, n_decoys), (2, 1))
+        self.assertEqual(
+            headers,
+            [">Ath|NP_171609.1|AT1G01010", ">Sly|Solyc04g078650.4.1|SOLYC04G078650", ">Ath__NC_003070.9"],
+        )
+        self.assertEqual(decoy_names, ["Ath__NC_003070.9"])
+        self.assertEqual(expression_quant.split_name("Ath|NP_171609.1|AT1G01010"), ("Ath", "AT1G01010"))
+
+    def test_the_gff_names_the_gene_for_salmon_and_for_the_gene_list(self) -> None:
+        gff_text = (
+            "NC_1\tRefSeq\tgene\t1\t900\t.\t+\t.\tID=gene-LOC101263421\n"
+            "NC_1\tRefSeq\tmRNA\t1\t900\t.\t+\t.\tID=rna-XM_1.1;Parent=gene-LOC101263421\n"
+            "NC_1\tRefSeq\tCDS\t1\t300\t.\t+\t0\tID=cds-XP_1.1;Parent=rna-XM_1.1;protein_id=XP_1.1\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            gff = Path(tmp) / "Sly.gff3"
+            gff.write_text(gff_text)
+            maps = expression_salmon.gene_maps([str(gff), str(Path(tmp) / "empty.tsv")])
+        self.assertEqual(set(maps), {"Sly"})
+        transcript, gene = expression_salmon.transcript_name("lcl|NC_1_cds_XP_1.1_7 [protein=WOX4]", maps["Sly"])
+        self.assertEqual((transcript, gene), ("XP_1.1", "LOC101263421"))
+        crosswalk = [
+            {
+                "species_id": "Sly",
+                "query_gene": "WOX4",
+                "gene_key": "XP_1",
+                "original_id": "XP_1.1",
+                "new_id": "Sly|Solanum_lycopersicum|XP_1.1",
+                "match_method": "ortholog",
+            }
+        ]
+        targets = expression_targets.build_targets(crosswalk, [], maps)
+        self.assertEqual(targets[0]["locus_id"], "LOC101263421")
+        self.assertEqual(targets[0]["protein_id"], "XP_1.1")
 
 
 class SummaryTest(unittest.TestCase):
@@ -522,10 +664,11 @@ class HeatmapTest(unittest.TestCase):
             {"study_id": "xie2019", "citation": "Xie 2019", "sampling": "union"},
         ]
         html = expression_heatmap.render(counts, samples, sheet, targets, plan)
-        self.assertIn('id="melnyk2018"', html)
-        self.assertIn('id="xie2019"', html)
-        self.assertIn("Melnyk 2018", html)
-        melnyk, xie = html.split('id="xie2019"', 1)
+        self.assertIn('id="melnyk2018-Ath"', html)
+        self.assertIn('id="xie2019-Sly"', html)
+        self.assertIn("Melnyk 2018 · Ath", html)
+        self.assertIn("Xie 2019 · Sly", html)
+        melnyk, xie = html.split('id="xie2019-Sly"', 1)
         self.assertIn("WOX4", melnyk)
         self.assertIn("ABSENT", melnyk)
         self.assertNotIn("SLWOX", melnyk)
@@ -546,9 +689,10 @@ class ReadQcPageTest(unittest.TestCase):
         self.assertIn('src="multiqc_report.html"', html)
         self.assertIn('href="expression_qc.html" aria-current="page"', html)
         self.assertIn('href="expression.html"', html)
+        self.assertLess(html.index(">Read QC</a>"), html.index(">Expression</a>"))
         self.assertNotIn("percent_mapped", html)
         curated = expression_qc_page.render(expression_qc_page.CURATED_IFRAME)
-        self.assertIn('src="../12_expression/multiqc_report.html"', curated)
+        self.assertIn('src="multiqc_report.html"', curated)
 
     def test_report_copy_adds_the_qc_link(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -559,6 +703,7 @@ class ReadQcPageTest(unittest.TestCase):
                 '<nav class="nav" aria-label="Summary pages"><a href="index.html">Families</a></nav>'
             )
             out = root / "expression_qc.html"
+            (root / "multiqc_report.html").write_text("<html>MultiQC</html>")
             argv = sys.argv
             sys.argv = [
                 "expression_qc_page.py",
@@ -575,7 +720,8 @@ class ReadQcPageTest(unittest.TestCase):
                 sys.argv = argv
             self.assertIn('src="multiqc_report.html"', out.read_text())
             copied = (report / "expression_qc.html").read_text()
-            self.assertIn('src="../12_expression/multiqc_report.html"', copied)
+            self.assertIn('src="multiqc_report.html"', copied)
+            self.assertEqual((report / "multiqc_report.html").read_text(), "<html>MultiQC</html>")
             self.assertIn('href="expression_qc.html"', (report / "index.html").read_text())
 
 
@@ -620,6 +766,7 @@ class NetworkViewTest(unittest.TestCase):
         html = expression_network_view.render(edges, modules, targets, plan, max_neighbors=2)
         payload = _network_payload(html)
         self.assertEqual([item["label"] for item in payload["studies"]], ["Melnyk 2018 · Ath", "Xie 2019 · Sly"])
+        self.assertIn('current.label + " · "', html)
         melnyk, xie = payload["studies"]
         names = [gene["name"] for gene in melnyk["genes"]]
         self.assertEqual(names, ["ALONE", "OTHER", "WOX4"])
@@ -642,13 +789,27 @@ class NetworkViewTest(unittest.TestCase):
         self.assertIn("Positive correlation", html)
         self.assertIn("Spearman network", html)
         self.assertIn("not a WGCNA module", html)
+        self.assertIn("absolute Spearman correlation 0.7", html)
+        self.assertIn("at least 6 samples", html)
         self.assertIn(">Neighborhood</option>", html)
         self.assertIn('id="limit"', html)
 
     def test_empty_tables_still_render(self) -> None:
         html = expression_network_view.render([], [], [], [])
         self.assertIn("No coexpression edges were written", html)
+        self.assertIn("absolute Spearman correlation 0.7", html)
+        self.assertEqual(_network_payload(html)["minCorrelation"], "0.7")
+        self.assertEqual(_network_payload(html)["minSamples"], "6")
         self.assertEqual(_network_payload(html)["studies"], [])
+
+    def test_the_page_states_the_correlation_cutoff(self) -> None:
+        edges, modules, targets, plan = self._rows()
+        html = expression_network_view.render(
+            edges, modules, targets, plan, min_correlation=0.85, min_samples=8
+        )
+        self.assertIn("absolute Spearman correlation 0.85 or above, with at least 8 samples", html)
+        self.assertEqual(_network_payload(html)["minCorrelation"], "0.85")
+        self.assertEqual(_network_payload(html)["minSamples"], "8")
 
     def test_report_copy_adds_the_network_link(self) -> None:
         edges, modules, targets, plan = self._rows()
@@ -806,7 +967,9 @@ class WgcnaGateTest(unittest.TestCase):
             self.assertEqual(traits[0]["correlation"], "0.5")
             self.assertEqual(eigengenes[0]["eigengene"], "0.2")
             html = expression_wgcna.render(groups, modules, power_rows, traits, targets, [{"study_id": "melnyk2018", "citation": "Melnyk 2018"}])
-            self.assertIn("Melnyk 2018", html)
+            self.assertIn("Melnyk 2018 \\u00b7 Ath", html)
+            self.assertIn("<td>Ath</td>", html)
+            self.assertIn('current.label + " · "', html)
             self.assertIn("fewer than 15 samples", html)
             self.assertIn("WOX4", html)
             self.assertIn("turquoise", html)
@@ -929,6 +1092,97 @@ class WgcnaGateTest(unittest.TestCase):
             traits,
             ("module", "control_class", "correlation", "pvalue", "n_samples", "note"),
         )
+
+
+class TimeCourseTest(unittest.TestCase):
+    def test_hours_accept_a_clock_time_and_reject_a_range(self) -> None:
+        self.assertEqual(expression_timecourse.to_hours("1", "day"), 24.0)
+        self.assertEqual(expression_timecourse.to_hours("48", "HAG"), 48.0)
+        self.assertEqual(expression_timecourse.to_hours("2", "DAG"), 48.0)
+        self.assertIsNone(expression_timecourse.to_hours("6-240", "HAG"))
+        self.assertIsNone(expression_timecourse.to_hours("24", ""))
+
+    def test_fill_in_stays_between_neighbors_and_out_of_the_correlation(self) -> None:
+        measured = [(48.0, 0.0), (72.0, 1.0)]
+        self.assertIsNone(expression_timecourse.interpolated_z(measured, 24, 48))
+        self.assertIsNone(expression_timecourse.interpolated_z(measured, 120, 48))
+        self.assertAlmostEqual(expression_timecourse.interpolated_z(measured, 60, 48), 0.5)
+        self.assertIsNone(expression_timecourse.interpolated_z([(6.0, 0.0), (120.0, 1.0)], 48, 48))
+
+        def sample(name, study, species, control, hour, unit="HAG", scion="", rootstock=""):
+            return {
+                "sample": name,
+                "study_id": study,
+                "species_id": species,
+                "condition": control,
+                "time_value": hour,
+                "time_unit": unit,
+                "sampled_side": "both",
+                "scion": scion,
+                "rootstock": rootstock,
+            }
+
+        ath = ("Arabidopsis thaliana", "Arabidopsis thaliana")
+        sly = ("Solanum lycopersicum", "Solanum lycopersicum")
+        sheet = [
+            sample("a24a", "melnyk2018", "Ath", "homograft", "24", scion=ath[0], rootstock=ath[1]),
+            sample("a24b", "melnyk2018", "Ath", "homograft", "24", scion=ath[0], rootstock=ath[1]),
+            sample("a48", "melnyk2018", "Ath", "homograft", "48", scion=ath[0], rootstock=ath[1]),
+            sample("a72", "melnyk2018", "Ath", "homograft", "72", scion=ath[0], rootstock=ath[1]),
+            sample("a240", "melnyk2018", "Ath", "homograft", "240", scion=ath[0], rootstock=ath[1]),
+            sample("wound", "melnyk2018", "Ath", "wound", "48", scion=ath[0], rootstock=ath[1]),
+            sample("s24", "tomato_timecourse", "Sly", "homograft", "24", scion=sly[0], rootstock=sly[1]),
+            sample("s36", "tomato_timecourse", "Sly", "homograft", "36", scion=sly[0], rootstock=sly[1]),
+            sample("s48", "tomato_timecourse", "Sly", "homograft", "48", scion=sly[0], rootstock=sly[1]),
+            sample("s72", "tomato_timecourse", "Sly", "homograft", "72", scion=sly[0], rootstock=sly[1]),
+            sample("s120", "tomato_timecourse", "Sly", "homograft", "120", scion=sly[0], rootstock=sly[1]),
+        ]
+        counts = {
+            "AT1G46480": {
+                "a24a": 100.0, "a24b": 300.0, "a48": 400.0, "a72": 800.0, "a240": 50.0, "wound": 10.0,
+                "s24": 0.0, "s36": 0.0, "s48": 0.0, "s72": 0.0, "s120": 0.0,
+            },
+            "SOLYC04G078650": {
+                "a24a": 0.0, "a24b": 0.0, "a48": 0.0, "a72": 0.0, "a240": 0.0, "wound": 0.0,
+                "s24": 80.0, "s36": 200.0, "s48": 500.0, "s72": 900.0, "s120": 40.0,
+            },
+            "LIB": {name: 1_000_000.0 for name in (
+                "a24a", "a24b", "a48", "a72", "a240", "wound", "s24", "s36", "s48", "s72", "s120"
+            )},
+        }
+        samples = [row["sample"] for row in sheet]
+        targets = [
+            {"Orthogroup": "OG0001842", "gene": "WOX4", "species_id": "Ath", "locus_id": "AT1G46480"},
+            {"Orthogroup": "OG0001842", "gene": "WOX4", "species_id": "Sly", "locus_id": "Solyc04g078650"},
+        ]
+        series = expression_timecourse.profiles_from(counts, samples, sheet, targets)
+        ath = next(item for item in series if item["species"] == "Ath" and item["control"] == "homograft")
+        day = next(point for point in ath["points"] if point["hour"] == 24)
+        self.assertEqual(day["n"], 2)
+        rows = expression_timecourse.comparisons_from(series, 48, 3)
+        self.assertEqual(len(rows), 1)
+        pair = rows[0]
+        self.assertEqual(pair["shared"], [24.0, 48.0, 72.0])
+        self.assertEqual(pair["filled_a"], [36.0])
+        self.assertEqual(pair["filled_b"], [])
+        self.assertNotIn(240.0, pair["filled_b"])
+        self.assertNotIn(120.0, pair["filled_a"])
+        self.assertGreater(pair["spearman"], 0)
+        plan = [
+            {"study_id": "melnyk2018", "citation": "Melnyk et al. 2018"},
+            {"study_id": "tomato_timecourse", "citation": "Tomato graft-formation time course"},
+        ]
+        html = expression_timecourse.render(series, rows, plan, 48, 3)
+        self.assertIn("Arabidopsis thaliana self-graft", html)
+        self.assertIn("Solanum lycopersicum self-graft", html)
+        self.assertIn("Melnyk et al. 2018", html)
+        self.assertIn("not in the correlation", html)
+        self.assertIn('href="timecourse.html" aria-current="page"', html)
+        self.assertIn(">Time courses</a>", html)
+        self.assertLess(html.index(">Expression</a>"), html.index(">Time courses</a>"))
+        self.assertLess(html.index(">Time courses</a>"), html.index(">Spearman</a>"))
+        empty = expression_timecourse.render([], [], [], 48, 3)
+        self.assertIn("time_value and time_unit", empty)
 
 
 if __name__ == "__main__":

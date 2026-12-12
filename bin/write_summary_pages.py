@@ -290,8 +290,9 @@ def nav(active: str) -> str:
         ("structures", "structures.html", "Structures"),
         ("comparisons", "structure_comparisons.html", "Comparisons"),
         ("candidates", "candidates.html", "Candidates"),
-        ("expression", "expression.html", "Expression"),
         ("qc", "expression_qc.html", "Read QC"),
+        ("expression", "expression.html", "Expression"),
+        ("timecourse", "timecourse.html", "Time courses"),
         ("network", "network.html", "Spearman"),
         ("wgcna", "wgcna.html", "WGCNA"),
     ]
@@ -305,8 +306,9 @@ def nav(active: str) -> str:
 _REPORT_NAV = (
     ("structure_comparisons.html", "Comparisons"),
     ("candidates.html", "Candidates"),
-    ("expression.html", "Expression"),
     ("expression_qc.html", "Read QC"),
+    ("expression.html", "Expression"),
+    ("timecourse.html", "Time courses"),
     ("network.html", "Spearman"),
     ("wgcna.html", "WGCNA"),
 )

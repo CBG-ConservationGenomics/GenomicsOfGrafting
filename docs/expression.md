@@ -34,7 +34,7 @@ nextflow run workflows/expression.nf -profile hpc,conda \
 
 ## Download the runs
 
-`--download_reads true` resolves each ready study to SRA run accessions and downloads the FASTQ files from ENA. A GEO series is followed to its BioProject. The same run listed under both a GSE and a PRJNA is downloaded once. miRNA, ChIP, and whole-genome libraries in a mixed project are left out. NGDC accessions (`CRA`, `PRJCA`, `OMIX`) are written to the manifest and not fetched. Each URL is tried as https, then http, then ftp. A partial file is continued. An empty or unusable partial file is removed before the next attempt.
+`--download_reads true` resolves each ready study to SRA run accessions and downloads the FASTQ files from ENA. A GEO series is followed to its BioProject. The same run listed under both a GSE and a PRJNA is downloaded once. miRNA, ChIP, and whole-genome libraries in a mixed project are left out. NGDC accessions (`CRA`, `PRJCA`, `OMIX`) are written to the manifest and not fetched. Each URL is tried as https, then http, then ftp, four times per scheme, and a partial gzip is continued with curl. A run whose FASTQs are already in `12_expression/reads` is copied from there and not downloaded again. Salmon leaves out a mate whose gzip does not read, whose records are not four-line FASTQ, or whose separator line does not start with `+`, and quantifies the remaining file as single-end.
 
 Limit the download to specific studies with `--expression_studies`. Without that option, every ready study is fetched.
 
@@ -53,7 +53,13 @@ The same step writes `12_expression/sample_manifest.generated.tsv`. Each FASTQ f
 
 ## Quantification
 
-`--quantify true` builds a Salmon index from `--transcripts` and quantifies each downloaded run. The count matrix is the sum of Salmon `NumReads` for transcripts of the same locus. TPM is not passed to the model. The first time this runs it creates a separate conda environment from `conf/expression.yml`. FastQC and MultiQC use that same environment.
+`--quantify true` quantifies each downloaded run with Salmon. The count matrix is the sum of Salmon `NumReads` for transcripts of the same locus. TPM is not passed to the model. The first time this runs it creates a separate conda environment from `conf/expression.yml`. FastQC and MultiQC use that same environment.
+
+Each run is assigned its species in `12_expression/quant_plan.tsv`. The `scion` and `rootstock` columns of the sample sheet come first. When they are blank, the ENA organism is used, then the study's species when it has one, then `--quant_species`. A run whose species is unknown is not quantified, and the plan says why.
+
+One Salmon index is built for each species set: `salmon_index_Ath` for an Arabidopsis self-graft, `salmon_index_Ath_Sly` for Arabidopsis on tomato. The transcripts are `01_raw_proteomes/<species>.cds.fna`; `--transcripts` replaces that file for `--quant_species`. Each name in the index is `species|transcript|gene`, and `salmon_index_<key>.transcripts.tsv` lists them. The gene comes from `01_raw_proteomes/<species>.gff3`: the CDS row names the protein, and `locus_tag`, `gene`, or the mRNA's parent names the gene. `expression_targets.tsv` reads the same GFF3 for each crosswalk protein, so a characterized gene and its counts share one locus id (`AT1G01010`, `LOC101263421`). The chromosome FASTA of each species (`01_raw_proteomes/<species>.genome.fna`) is appended as decoy sequence, so a read from an intron, an untranslated end, or an unannotated gene is not forced onto a transcript. A species without that file is indexed without decoys, and the log names it. `--salmon_decoys false` leaves the genomes out.
+
+A heterograft run becomes one column per species in `salmon_counts.tsv`, `SRR…_Ath` and `SRR…_Sly`. Each column holds only that partner's genes, so its library size is the reads assigned to that partner. The sample sheet gets one row per column with that species id, and each analysis keeps those species apart. `salmon_qc.tsv` lists the reads assigned to each species in `reads_by_species`.
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda \
@@ -82,21 +88,27 @@ nextflow run workflows/expression.nf -profile hpc,conda -resume \
   --outdir test_out8
 ```
 
-A curated sheet produces only the contrasts that sheet can support: homograft versus intact, homograft versus a time-matched wound, compatible heterograft versus homograft, and incompatible versus compatible. Those comparisons are not pooled into one graft-versus-control test. A mixed junction quantified against one species' CDS assigns the other partner's reads as well as it can; the mapping rate in `salmon_qc.tsv` is the check, and a combined two-species transcriptome is the reference to use when the partners were sequenced together.
+A curated sheet produces only the contrasts that sheet can support: homograft versus intact, homograft versus a time-matched wound, compatible heterograft versus homograft, and incompatible versus compatible. Those comparisons are not pooled into one graft-versus-control test. A heterograft is quantified against both partners only when `scion` and `rootstock` name two configured species; until then it is quantified against the ENA organism alone.
 
 ## Read QC
 
-FastQC and MultiQC run after `--download_reads true`, on the FASTQs staged for each run. They do not wait for `control_class`. FastQC is called with `--outdir` and `--threads`. MultiQC writes `12_expression/multiqc_report.html`, with the per-sample FastQC HTML beside it in `12_expression/fastqc/` so those links still open. `12_expression/expression_qc.html` shows that report inside the shared navigation, and the same wrapper is copied to `11_curated/expression_qc.html`. The navigation label is Read QC.
+FastQC and MultiQC run after `--download_reads true`, on the FASTQs staged for each run. They do not wait for `control_class`. FastQC is called with `--outdir` and `--threads`, one file at a time. A mate it cannot parse is left out of the report, and the other mate is still written. MultiQC writes `12_expression/multiqc_report.html`, with the per-sample FastQC HTML beside it in `12_expression/fastqc/` so those links still open. `12_expression/expression_qc.html` shows that report inside the shared navigation, and the same wrapper is copied to `11_curated/expression_qc.html` with its own copy of `multiqc_report.html` beside it. The navigation label is Read QC.
 
 With `--quantify true`, MultiQC also reads the Salmon quant directories, so the report includes percent mapped and assigned reads. A run that only passes `--counts` has no FASTQs here, and FastQC is not run.
 
 ## Heatmaps
 
-When a count matrix is available, the workflow writes `12_expression/expression.html` and copies it to `11_curated/expression.html` so it sits with the other report pages. There is one heatmap per experiment. Rows are the characterized genes for the species in that experiment. Color is log2(CPM + 1), scaled inside that experiment. A dot means the locus was not in the count matrix; it is not drawn as zero.
+When a count matrix is available, the workflow writes `12_expression/expression.html` and copies it to `11_curated/expression.html` so it sits with the other report pages. There is one heatmap per study and species. The heading names that species. Rows are the characterized genes for the species in that experiment. Color is log2(CPM + 1), scaled inside that experiment. A dot means the locus was not in the count matrix; it is not drawn as zero.
+
+## Time courses
+
+`12_expression/timecourse.html` compares those shapes across species and is copied to `11_curated/timecourse.html`. A series is one characterized gene in one study, one species, one control class, and one sampled side. The sample sheet supplies `time_value` and `time_unit` (`h` or `HAG`, `d` or `DAG`). Replicates at the same hour are averaged as log2(CPM + 1), then each series is z-scored on its own. The Spearman correlation uses only hours both species measured, and only when there are at least three. An hour measured in one species is filled in for the other by a straight line between neighboring samples when that gap is at most 48 hours. The page draws that point as an open circle and leaves it out of the correlation. A longer gap is not connected, and no value is added before the first sample or after the last. A range such as `6-240` is not a sample time. Counts stay inside their own study.
+
+The same step writes `timecourse_profiles.tsv` and `timecourse_comparisons.tsv`. Each line is labeled with the scion and rootstock from the sample sheet. A self-graft is named once. On a quantified run the curated manifest's time, scion, and rootstock columns are copied onto `salmon_samples.tsv`.
 
 ## Differential expression and coexpression
 
-Provide a count matrix and a sample sheet. Genes are rows, samples are columns, and the first column is `gene_id`. Gene ids should be locus ids. The sample sheet has `sample`, `condition`, and optionally `study_id`, `species_id`, and `reference`. `data/expression_samples.example.tsv` shows the columns. Mark the baseline condition with `reference=yes`. Otherwise the workflow uses a condition named intact, ungrafted, control, or self.
+Provide a count matrix and a sample sheet. Genes are rows, samples are columns, and the first column is `gene_id`. Gene ids should be locus ids. The sample sheet has `sample`, `condition`, and optionally `study_id`, `species_id`, `reference`, `time_value`, `time_unit`, `sampled_side`, `scion`, and `rootstock`. `data/expression_samples.example.tsv` shows the columns. `time_value` is a single clock time and `time_unit` is `HAG` or `DAG`. `scion` and `rootstock` name the species in that graft. Mark the baseline condition with `reference=yes`. Otherwise the workflow uses a condition named intact, ungrafted, control, or self.
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda \
@@ -111,7 +123,7 @@ Counts are normalized by the median-of-ratios size factor. When the sample sheet
 
 The network correlates each characterized gene with every other gene in the same count matrix. An edge is kept at absolute Spearman correlation ≥ 0.7 with at least 6 samples (`--expression_min_correlation`, `--expression_min_samples`). A neighborhood is a connected component of that graph. It is not a WGCNA module.
 
-`12_expression/network.html` draws that table, and the same page is copied to `11_curated/network.html`. The navigation calls it Spearman. Choose one study, then one characterized gene or one neighborhood. The characterized gene is in the center and its strongest links are drawn around it. A slider sets how many of those links to show. Positive and negative correlations use different colors. The page stores the 80 strongest links for each characterized gene; `network_edges.tsv` keeps the full list. This page is written from the count matrix and does not wait for `control_class`.
+`12_expression/network.html` draws that table, and the same page is copied to `11_curated/network.html`. The navigation calls it Spearman. The page states the absolute correlation cutoff and the sample minimum used to keep an edge. Choose one study, then one characterized gene or one neighborhood. The study menu and the caption under the figure name the species. The characterized gene is in the center and its strongest links are drawn around it. A slider sets how many of those links to show. Positive and negative correlations use different colors. The page stores the 80 strongest links for each characterized gene; `network_edges.tsv` keeps the full list. This page is written from the count matrix and does not wait for `control_class`.
 
 ## WGCNA
 
@@ -121,7 +133,7 @@ The genes are the expressed genes in that group, after a median-of-ratios size f
 
 When `control_class` is filled (or `condition` already holds one of the graft classes), each module eigengene is correlated with those classes and written to `wgcna_traits.tsv`. When the class is empty, the modules are still written and that table says the correlation waited for the sheet.
 
-`12_expression/wgcna.html` lists the studies that ran, the studies skipped for too few samples, the module of each characterized gene, and the eigengene correlations. It also draws each module: the characterized genes and the highest-kME genes, with edges that are the signed adjacency at the soft-threshold power. Grey is left unlinked. `wgcna_edges.tsv` is that edge list. The same page is copied to `11_curated/wgcna.html`. The Spearman neighborhood stays on `network.html`. The first WGCNA run builds `conf/wgcna.yml`.
+`12_expression/wgcna.html` lists the studies that ran, the studies skipped for too few samples, the module of each characterized gene, and the eigengene correlations. The study table has a species column. The module drawing's study menu and the caption under the figure name the species in that experiment. It draws each module: the characterized genes and the highest-kME genes, with edges that are the signed adjacency at the soft-threshold power. Grey is left unlinked. `wgcna_edges.tsv` is that edge list. The same page is copied to `11_curated/wgcna.html`. The Spearman neighborhood stays on `network.html`. The first WGCNA run builds `conf/wgcna.yml`.
 
 ## Promoters
 

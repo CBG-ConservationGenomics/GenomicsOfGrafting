@@ -12,6 +12,7 @@ process SELECT_ORTHOGROUPS {
     path "selected_orthogroups.tsv", emit: tsv
     path "selected_orthogroups.txt", emit: list
     path "gene_id_crosswalk.tsv", emit: crosswalk
+    path "selected_orthogroups.inputs", emit: inputs
     path "versions.yml", emit: versions
 
     script:
@@ -33,6 +34,10 @@ process SELECT_ORTHOGROUPS {
         --out-tsv selected_orthogroups.tsv \\
         --out-og-list selected_orthogroups.txt \\
         --out-crosswalk gene_id_crosswalk.tsv
+
+    reuse_decisions.py stamp \
+        --source ${genes_of_interest} \
+        --out selected_orthogroups.inputs
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

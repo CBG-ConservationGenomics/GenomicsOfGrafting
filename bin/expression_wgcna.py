@@ -605,7 +605,7 @@ _MODULE_SCRIPT = r"""
 </style>
 <section class="panel" id="module-network">
   <h2>Module network</h2>
-  <p class="note">Each color is a WGCNA module from the topological overlap. Edges are the signed adjacency at that study's soft-threshold power, among the characterized genes and the highest-kME genes. Grey is unassigned and is not linked. The Spearman page is a different graph.</p>
+  <p class="note">Each color is a WGCNA module from the topological overlap. Edges are the signed adjacency at that study's soft-threshold power, among the characterized genes and the highest-kME genes. The study menu names the species in that experiment. Grey is unassigned and is not linked. The Spearman page is a different graph.</p>
   <div class="mod-controls">
     <label>Study <select id="wgcna-study"></select></label>
     <label>Module <select id="wgcna-module"></select></label>
@@ -675,9 +675,10 @@ _MODULE_SCRIPT = r"""
       return;
     }
     const power = current.power ? " Power " + current.power + "." : "";
+    const experiment = current.label ? current.label + " · " : "";
     summary.textContent = item.unassigned
-      ? item.name + " is the unassigned set. WGCNA does not treat it as a module, so it is drawn without edges."
-      : item.name + " · " + item.genes.length + " genes · " + item.links.length + " adjacency edges." + power;
+      ? experiment + item.name + " is the unassigned set. WGCNA does not treat it as a module, so it is drawn without edges."
+      : experiment + item.name + " · " + item.genes.length + " genes · " + item.links.length + " adjacency edges." + power;
     const cx = 500, cy = 320, radius = 230;
     const at = {};
     item.genes.forEach(function (gene, index) {

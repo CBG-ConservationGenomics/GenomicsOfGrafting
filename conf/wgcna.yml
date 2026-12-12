@@ -8,4 +8,5 @@ dependencies:
   # WGCNA for workflows/expression.nf. The main grafting environment and
   # conf/expression.yml stay unchanged. Python here only runs the sample gate.
   - r-base>=4.3
-  - bioconductor-wgcna>=1.72
+  # WGCNA is a CRAN package. Its Bioconductor dependencies come from bioconda.
+  - r-wgcna>=1.72

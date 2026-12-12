@@ -22,6 +22,7 @@ process QC_PROTEOME {
         GFF_ARG="--gff ${gff}"
     fi
 
+    # One protein per gene. NCBI protein ids carry no gene, so the GFF CDS rows name it.
     qc_and_rename_proteome.py \\
         --fasta ${fasta} \\
         --species-id ${meta.id} \\

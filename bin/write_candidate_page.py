@@ -491,8 +491,9 @@ _PAGE = r"""<!DOCTYPE html>
       <a href="structures.html">Structures</a>
       <a href="structure_comparisons.html">Comparisons</a>
       <a href="candidates.html" aria-current="page">Candidates</a>
-      <a href="expression.html">Expression</a>
       <a href="expression_qc.html">Read QC</a>
+      <a href="expression.html">Expression</a>
+      <a href="timecourse.html">Time courses</a>
       <a href="network.html">Spearman</a>
       <a href="wgcna.html">WGCNA</a>
     </nav>

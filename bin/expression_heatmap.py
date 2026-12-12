@@ -78,34 +78,33 @@ def experiments(
     plan: list[dict],
 ) -> list[dict]:
     by_sample = {row.get("sample") or "": row for row in sheet}
-    grouped: dict[str, list[str]] = {}
+    grouped: dict[tuple[str, str], list[str]] = {}
     for sample in samples:
         meta = by_sample.get(sample, {})
         study = (meta.get("study_id") or "").strip() or "unassigned"
-        grouped.setdefault(study, []).append(sample)
+        species_id = (meta.get("species_id") or "").strip()
+        grouped.setdefault((study, species_id), []).append(sample)
     plan_by = {row.get("study_id") or "": row for row in plan}
-    order = [row.get("study_id") or "" for row in plan if (row.get("study_id") or "") in grouped]
-    for study in grouped:
-        if study not in order:
-            order.append(study)
+    plan_order = [row.get("study_id") or "" for row in plan if row.get("study_id")]
+    order = sorted(
+        grouped,
+        key=lambda item: (
+            plan_order.index(item[0]) if item[0] in plan_order else len(plan_order),
+            item[0],
+            item[1],
+        ),
+    )
     panels = []
-    for study in order:
-        cols = grouped[study]
-        species = []
-        for sample in cols:
-            species_id = (by_sample.get(sample, {}).get("species_id") or "").strip()
-            if species_id and species_id not in species:
-                species.append(species_id)
-        libraries = []
-        for sample in cols:
-            libraries.append(sum(row.get(sample, 0.0) for row in counts.values()))
+    for study, species_id in order:
+        cols = grouped[(study, species_id)]
+        libraries = [sum(row.get(sample, 0.0) for row in counts.values()) for sample in cols]
         genes = []
         for target in targets:
             key = locus_key(target.get("locus_id") or "")
             target_species = (target.get("species_id") or "").strip()
             measured = bool(key) and key in counts
-            if species:
-                if target_species in species:
+            if species_id:
+                if target_species == species_id:
                     genes.append(target)
             elif measured:
                 genes.append(target)
@@ -114,6 +113,7 @@ def experiments(
         panels.append(
             {
                 "study_id": study,
+                "species_id": species_id,
                 "citation": info.get("citation") or study,
                 "sampling": info.get("sampling") or "",
                 "samples": cols,
@@ -171,11 +171,14 @@ def heatmap_html(panel: dict, counts: dict[str, dict[str, float]]) -> str:
             f'<th class="gene" title="{esc(gene.get("Orthogroup") or "")}">{esc(name)}'
             f"<small>{esc(locus)}</small></th>{''.join(cells)}</tr>"
         )
-    note = f"{panel['study_id']}"
+    bits = [panel["study_id"]]
+    if panel["species_id"]:
+        bits.append(panel["species_id"])
     if panel["sampling"]:
-        note += f" · {panel['sampling']}"
+        bits.append(panel["sampling"])
     gene_word = "gene" if len(panel["genes"]) == 1 else "genes"
     sample_word = "sample" if len(panel["samples"]) == 1 else "samples"
+    note = " · ".join(bits)
     note += f" · {len(panel['samples'])} {sample_word} · {len(panel['genes'])} {gene_word} of interest"
     note += ". Color is log2(CPM + 1), scaled within this experiment. A dot is a locus that was not in the count matrix."
     table = (
@@ -185,9 +188,15 @@ def heatmap_html(panel: dict, counts: dict[str, dict[str, float]]) -> str:
     )
     if not panel["genes"]:
         table = '<p class="note">None of the characterized genes were found in this count matrix.</p>'
+    heading = panel["citation"] or panel["study_id"]
+    if panel["species_id"]:
+        heading = f"{heading} · {panel['species_id']}"
+    anchor = panel["study_id"]
+    if panel["species_id"]:
+        anchor = f"{anchor}-{panel['species_id']}"
     return (
-        f'<section class="panel" id="{esc(panel["study_id"])}">'
-        f"<h2>{esc(panel['citation'])}</h2>"
+        f'<section class="panel" id="{esc(anchor)}">'
+        f"<h2>{esc(heading)}</h2>"
         f'<p class="note">{esc(note)}</p>{table}</section>'
     )
 
@@ -210,7 +219,7 @@ def render(counts, samples, sheet, targets, plan) -> str:
     return page(
         "Expression",
         "Expression",
-        "Genes of interest in each downloaded experiment. One heatmap per study. Read counts and mapping rates are on the Read QC page. Spearman neighborhoods are on the Spearman page. WGCNA modules, for a study with enough samples, are on the WGCNA page.",
+        "Genes of interest in each downloaded experiment. One heatmap per study and species, and the heading names that species. Read counts and mapping rates are on the Read QC page. Spearman neighborhoods are on the Spearman page. WGCNA modules, for a study with enough samples, are on the WGCNA page.",
         "expression",
         _EXTRA + body,
         "log2(CPM + 1) is for display. Differential expression still uses the estimated counts.",

@@ -4,7 +4,7 @@ Selection, convergence, ancestral reconstruction, and divergence for the gene fa
 
 ## Input matrix
 
-`nextflow.config` defaults `graft_matrix` to `data/graft_outcomes_11-09-2026.tsv`. `conf/server.config.example` is loaded on every run and replaces that with `data/graft_outcomes.example.tsv`, three rows in the same columns. A `--graft_matrix` flag on the command line wins over both. The partial Mantel test needs at least four pairs, so the example table leaves `partial_mantel_p` blank.
+`nextflow.config` defaults `graft_matrix` to `data/graft_outcomes_11-09-2026.tsv`. `conf/server.config.example` is loaded on every run and replaces that with `data/graft_outcomes.example.tsv`, three rows in the same columns. A `--graft_matrix` flag on the command line wins over both. The partial Mantel test needs at least four pairs, so the example table leaves `partial_mantel_p` blank. A ranking already in the output directory is reused only when it recorded this file. A different table calculates the ranking again and rebuilds the AlphaFold handoff and the curated report.
 
 ```text
 Rootstock,Scion,success
