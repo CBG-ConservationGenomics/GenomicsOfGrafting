@@ -16,7 +16,7 @@ process NORMALIZE_ORTHOFINDER_IDS {
 
     script:
     // Edit the published Results directory. A symlink stage keeps the short
-    // ids (Ath, not Ath_clean_Ath) in 03_orthofinder for every later step.
+    // ids (Ath, not Ath_clean_Ath) in 05_orthofinder for every later step.
     // python3 reads the script, so the file does not need to be executable.
     def py = "${workflow.projectDir}/bin/normalize_orthofinder_ids.py"
     """

@@ -1,6 +1,6 @@
 process PREPARE_ALPHAFOLD_INPUTS {
     label 'process_low'
-    publishDir "${params.outdir}/08_alphafold_inputs", mode: 'copy'
+    publishDir "${params.outdir}/11_alphafold_inputs", mode: 'copy'
 
     input:
     path selected_ogs

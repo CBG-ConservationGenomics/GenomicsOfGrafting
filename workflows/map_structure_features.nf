@@ -8,17 +8,17 @@ nextflow.enable.dsl = 2
  *   - Multimer interface PAE / contacts
  *
  *   nextflow run workflows/map_structure_features.nf -profile hpc,conda \
- *     --proteins results/05_selected_orthogroups/selected_og_proteins.faa \
- *     --signalp results/04_annotation/signalp/signalp.tsv \
- *     --interproscan results/04_annotation/interproscan/interproscan.tsv \
- *     --deeptmhmm results/04_annotation/deeptmhmm/deeptmhmm.tsv \
- *     --eggnog results/04_annotation/eggnog/eggnog.emapper.annotations \
+ *     --proteins results/06_selected_orthogroups/selected_og_proteins.faa \
+ *     --signalp results/10_annotation/signalp/signalp.tsv \
+ *     --interproscan results/10_annotation/interproscan/interproscan.tsv \
+ *     --deeptmhmm results/10_annotation/deeptmhmm/deeptmhmm.tsv \
+ *     --eggnog results/10_annotation/eggnog/eggnog.emapper.annotations \
  *     --models_dir alphafold_results/models \
- *     --substitutions results/09_structure_comparison/substitutions.tsv \
- *     --alignments_dir results/03_orthofinder/OrthoFinder/.../MultipleSequenceAlignments \
- *     --selected_ogs results/05_selected_orthogroups/selected_orthogroups.tsv \
+ *     --substitutions results/12_structure_comparison/substitutions.tsv \
+ *     --alignments_dir results/05_orthofinder/OrthoFinder/.../MultipleSequenceAlignments \
+ *     --selected_ogs results/06_selected_orthogroups/selected_orthogroups.tsv \
  *     --multimer_models_dir alphafold_multimer/models \
- *     --multimer_manifest results/08_alphafold_inputs/multimer/manifest.tsv \
+ *     --multimer_manifest results/11_alphafold_inputs/multimer/manifest.tsv \
  *     --outdir results
  */
 
@@ -102,5 +102,5 @@ workflow {
 }
 
 workflow.onComplete {
-    log.info "Feature mapping done → ${params.outdir}/09_structure_comparison/"
+    log.info "Feature mapping done → ${params.outdir}/12_structure_comparison/"
 }

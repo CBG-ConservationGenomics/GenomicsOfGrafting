@@ -1,6 +1,6 @@
 process ANNOTATE_EGGNOG {
     label 'process_high'
-    publishDir "${params.outdir}/04_annotation/eggnog", mode: 'copy'
+    publishDir "${params.outdir}/10_annotation/eggnog", mode: 'copy'
 
     input:
     path fasta

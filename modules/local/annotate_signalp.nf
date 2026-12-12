@@ -1,6 +1,6 @@
 process ANNOTATE_SIGNALP {
     label 'process_medium'
-    publishDir "${params.outdir}/04_annotation/signalp", mode: 'copy'
+    publishDir "${params.outdir}/10_annotation/signalp", mode: 'copy'
 
     input:
     path fasta

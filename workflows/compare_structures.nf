@@ -5,9 +5,9 @@ nextflow.enable.dsl = 2
  * CPU-side structure comparison after AlphaFold/ColabFold.
  *
  *   nextflow run workflows/compare_structures.nf -profile hpc,conda \
- *     --alphafold_inputs results/08_alphafold_inputs/alphafold_inputs \
+ *     --alphafold_inputs results/11_alphafold_inputs/alphafold_inputs \
  *     --alphafold_models alphafold_results/models \
- *     --alignments_dir results/03_orthofinder/.../MultipleSequenceAlignments \
+ *     --alignments_dir results/05_orthofinder/.../MultipleSequenceAlignments \
  *     --outdir results
  */
 
@@ -71,12 +71,12 @@ workflow {
         COMPARE_STRUCTURES.out.summary,
         COMPARE_STRUCTURES.out.substitutions,
         ch_aln,
-        Channel.value(optional("07_tables/gene_families_of_interest.tsv")),
-        Channel.value(optional("10_evolutionary_patterns/divergence/divergence_vs_phenotype.tsv")),
-        Channel.value(optional("10_evolutionary_patterns/graft_candidate_ranking.tsv")),
+        Channel.value(optional("13_tables/gene_families_of_interest.tsv")),
+        Channel.value(optional("09_evolutionary_patterns/divergence/divergence_vs_phenotype.tsv")),
+        Channel.value(optional("09_evolutionary_patterns/graft_candidate_ranking.tsv")),
         Channel.fromPath(graftMatrix, checkIfExists: true),
         Channel.fromPath(speciesYaml, checkIfExists: true),
-        Channel.value(optional("12_expression/expression_summary.tsv")),
+        Channel.value(optional("14_expression/expression_summary.tsv")),
         Channel.value(file("${repoRoot}/assets/empty.tsv")),
     )
 }
@@ -85,13 +85,13 @@ workflow.onComplete {
     if (workflow.success) {
         log.info """
         Structure comparison complete.
-          Summary    : ${params.outdir}/09_structure_comparison/structure_comparison_summary.tsv
-          Subs       : ${params.outdir}/09_structure_comparison/substitutions.tsv
-          Structures : ${params.outdir}/11_curated/structures
-          Superimposed : ${params.outdir}/11_curated/superimposed
-          Comparisons : ${params.outdir}/11_curated/structure_comparisons.html
-          Candidates : ${params.outdir}/11_curated/candidates.html
-          Pair sites : ${params.outdir}/11_curated/pair_site_differences.tsv
+          Summary    : ${params.outdir}/12_structure_comparison/structure_comparison_summary.tsv
+          Subs       : ${params.outdir}/12_structure_comparison/substitutions.tsv
+          Structures : ${params.outdir}/15_curated/structures
+          Superimposed : ${params.outdir}/15_curated/superimposed
+          Comparisons : ${params.outdir}/15_curated/structure_comparisons.html
+          Candidates : ${params.outdir}/15_curated/candidates.html
+          Pair sites : ${params.outdir}/15_curated/pair_site_differences.tsv
         """.stripIndent()
     }
 }

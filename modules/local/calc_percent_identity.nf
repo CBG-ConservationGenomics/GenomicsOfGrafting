@@ -1,6 +1,6 @@
 process CALC_PERCENT_IDENTITY {
     label 'process_medium'
-    publishDir "${params.outdir}/06_percent_identity", mode: 'copy'
+    publishDir "${params.outdir}/08_percent_identity", mode: 'copy'
 
     input:
     path og_list

@@ -1,7 +1,7 @@
 process RUN_BUSCO {
     tag "${meta.id}"
     label 'process_high'
-    publishDir "${params.outdir}/02b_busco/${meta.id}", mode: 'copy'
+    publishDir "${params.outdir}/04_busco/${meta.id}", mode: 'copy'
 
     input:
     tuple val(meta), path(fasta)

@@ -1,6 +1,6 @@
 process ANNOTATE_DEEPTMHMM {
     label 'process_medium'
-    publishDir "${params.outdir}/04_annotation/deeptmhmm", mode: 'copy'
+    publishDir "${params.outdir}/10_annotation/deeptmhmm", mode: 'copy'
 
     input:
     path fasta

@@ -12,7 +12,7 @@ Outputs
 - structure_comparison_summary.tsv  per pair: RMSD, n_subs, optional TM-score
 - substitutions.tsv                 per AA difference with structure residue #s + pLDDT
 - superimposed/                     ortholog PDBs fitted onto reference (optional)
-- curated_structures/               copies for 11_curated/structures (report folder)
+- curated_structures/               copies for 15_curated/structures (report folder)
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--curated-dir",
         default="",
-        help="Copy the summary into 11_curated and write a sortable HTML table there",
+        help="Copy the summary into 15_curated and write a sortable HTML table there",
     )
     p.add_argument(
         "--manifest",
@@ -406,8 +406,8 @@ def stage_report_structures(
 ) -> None:
     """Copy viewer files into one directory for the curated report.
 
-    The copies are real files. A symlink back to 09_structure_comparison
-    would be left behind when 11_curated is copied to Google Drive.
+    The copies are real files. A symlink back to 12_structure_comparison
+    would be left behind when 15_curated is copied to Google Drive.
     """
     if dest.exists():
         shutil.rmtree(dest)
@@ -432,7 +432,7 @@ def stage_report_structures(
     (dest / "README.txt").write_text(
         "\n".join(
             [
-                "Structures for 11_curated/structures.html",
+                "Structures for 15_curated/structures.html",
                 "",
                 "Open structures.html and choose this folder with \"Or a folder of models\".",
                 "Then choose substitutions.tsv with the differences table to color amino-acid changes.",

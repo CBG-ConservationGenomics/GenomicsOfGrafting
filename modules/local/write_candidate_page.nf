@@ -1,6 +1,6 @@
 process WRITE_CANDIDATE_PAGE {
     label 'process_low'
-    publishDir "${params.outdir}/11_curated", mode: 'copy', pattern: '{candidates.html,pair_site_differences.tsv}'
+    publishDir "${params.outdir}/15_curated", mode: 'copy', pattern: '{candidates.html,pair_site_differences.tsv}'
 
     input:
     path summary, stageAs: 'in_structure_summary.tsv'
@@ -25,8 +25,8 @@ process WRITE_CANDIDATE_PAGE {
     }
     def outdirText = params.outdir.toString()
     def curated = outdirText.startsWith("/")
-        ? "${outdirText}/11_curated"
-        : "${workflow.launchDir}/${outdirText}/11_curated"
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
     python3 ${py} \\

@@ -16,20 +16,20 @@ from pathlib import Path
 
 from species_ids import canonical_species
 
-SELECTION = Path("05_selected_orthogroups")
+SELECTION = Path("06_selected_orthogroups")
 GENE_STAMP = SELECTION / "selected_orthogroups.inputs"
 SELECTED_TABLE = SELECTION / "selected_orthogroups.tsv"
 CANDIDATE_SUMMARY = SELECTION / "candidate_cds_check.summary.txt"
-CODON_REPORT = Path("05b_codon_alignments") / "codon_alignment_report.tsv"
-RANKING = Path("10_evolutionary_patterns") / "graft_candidate_ranking.tsv"
-GRAFT_STAMP = Path("10_evolutionary_patterns") / "graft_matrix.sha256"
+CODON_REPORT = Path("07_codon_alignments") / "codon_alignment_report.tsv"
+RANKING = Path("09_evolutionary_patterns") / "graft_candidate_ranking.tsv"
+GRAFT_STAMP = Path("09_evolutionary_patterns") / "graft_matrix.sha256"
 DOWNSTREAM = (
     SELECTED_TABLE,
-    Path("06_percent_identity") / "summary_percent_identity.tsv",
-    Path("07_tables") / "gene_families_of_interest.tsv",
+    Path("08_percent_identity") / "summary_percent_identity.tsv",
+    Path("13_tables") / "gene_families_of_interest.tsv",
     RANKING,
-    Path("08_alphafold_inputs") / "alphafold_inputs" / "manifest.tsv",
-    Path("11_curated") / "index.html",
+    Path("11_alphafold_inputs") / "alphafold_inputs" / "manifest.tsv",
+    Path("15_curated") / "index.html",
 )
 
 
@@ -90,7 +90,7 @@ def species_ids_from_orthogroups(path: Path) -> set[str]:
 
 
 def complete_result_dirs(outdir: Path) -> list[Path]:
-    root = outdir / "03_orthofinder" / "OrthoFinder"
+    root = outdir / "05_orthofinder" / "OrthoFinder"
     if not root.is_dir():
         return []
     found = []
@@ -119,7 +119,7 @@ def newest_result(dirs: list[Path]) -> Path | None:
 
 
 def busco_verdict(outdir: Path, species_id: str) -> str | None:
-    path = outdir / "02b_busco" / species_id / f"{species_id}.busco_status.txt"
+    path = outdir / "04_busco" / species_id / f"{species_id}.busco_status.txt"
     if not path.is_file():
         return None
     text = path.read_text().strip().lower()
@@ -207,8 +207,8 @@ def early_reason(
     if not reuse_outputs:
         return ""
     proteomes = _any_glob(outdir / "02_clean_proteomes", "*.clean.faa")
-    cds = _any_glob(outdir / "02_clean_cds", "*.cds_qc_report.tsv")
-    busco_root = outdir / "02b_busco"
+    cds = _any_glob(outdir / "03_clean_cds", "*.cds_qc_report.tsv")
+    busco_root = outdir / "04_busco"
     busco = busco_root.is_dir() and any(busco_root.glob("*/*.busco_status.txt"))
     orthofinder = bool(complete_result_dirs(outdir))
     downloads = _any_glob(outdir / "01_raw_proteomes", "*.proteins.faa")

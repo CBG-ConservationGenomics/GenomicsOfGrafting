@@ -1,6 +1,6 @@
 process PREPARE_EXPRESSION_TARGETS {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy'
+    publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
     path crosswalk
@@ -34,7 +34,7 @@ process PREPARE_EXPRESSION_TARGETS {
 
 process PLAN_EXPRESSION_STUDIES {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy'
+    publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
     path targets
@@ -68,7 +68,7 @@ process PLAN_EXPRESSION_STUDIES {
 
 process DIFFERENTIAL_EXPRESSION {
     label 'process_medium'
-    publishDir "${params.outdir}/12_expression", mode: 'copy'
+    publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
     path counts
@@ -101,7 +101,7 @@ process DIFFERENTIAL_EXPRESSION {
 
 process EXPRESSION_NETWORK {
     label 'process_medium'
-    publishDir "${params.outdir}/12_expression", mode: 'copy'
+    publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
     path counts
@@ -138,7 +138,7 @@ process EXPRESSION_NETWORK {
 
 process SCAN_PROMOTERS {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy'
+    publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
     path targets
@@ -172,7 +172,7 @@ process SCAN_PROMOTERS {
 
 process RESOLVE_EXPRESSION_RUNS {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy'
+    publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
     path plan
@@ -204,7 +204,7 @@ process DOWNLOAD_EXPRESSION_READS {
     tag "${study_id} ${run_accession}"
     label 'process_medium'
     maxForks 4
-    publishDir "${params.outdir}/12_expression/reads", mode: 'copy', pattern: "*/*"
+    publishDir "${params.outdir}/14_expression/reads", mode: 'copy', pattern: "*/*"
 
     input:
     tuple val(study_id), val(run_accession), val(fastq_ftp)
@@ -218,7 +218,7 @@ process DOWNLOAD_EXPRESSION_READS {
     if (!py.exists()) {
         py = file("${workflow.projectDir}/../bin/expression_runs.py")
     }
-    def saved = file("${params.outdir}/12_expression/reads/${study_id}/${run_accession}").toAbsolutePath().toString()
+    def saved = file("${params.outdir}/14_expression/reads/${study_id}/${run_accession}").toAbsolutePath().toString()
     """
     set -euo pipefail
     dest='${study_id}/${run_accession}'
@@ -251,7 +251,7 @@ process DOWNLOAD_EXPRESSION_READS {
 
 process WRITE_SAMPLE_MANIFEST {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy'
+    publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
     path runs
@@ -329,7 +329,7 @@ process FASTQC_EXPRESSION {
 process MULTIQC_EXPRESSION {
     label 'process_low'
     conda "${workflow.projectDir}/../conf/expression.yml"
-    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "{multiqc_report.html,expression_qc.html,fastqc,fastqc/**,multiqc_data,multiqc_data/**}"
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "{multiqc_report.html,expression_qc.html,fastqc,fastqc/**,multiqc_data,multiqc_data/**}"
 
     input:
     path fastqc_dirs
@@ -349,8 +349,8 @@ process MULTIQC_EXPRESSION {
     }
     def outdirText = params.outdir.toString()
     def reportDir = outdirText.startsWith("/")
-        ? "${outdirText}/11_curated"
-        : "${workflow.launchDir}/${outdirText}/11_curated"
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
     shopt -s nullglob
@@ -376,7 +376,7 @@ process MULTIQC_EXPRESSION {
     if [[ -d multiqc_report_data && ! -d multiqc_data ]]; then
         mv multiqc_report_data multiqc_data
     fi
-    # The curated page gets its own copy of the report; 12_expression is published only after success.
+    # The curated page gets its own copy of the report; 14_expression is published only after success.
     python3 ${py} \\
         --iframe multiqc_report.html \\
         --out expression_qc.html \\
@@ -387,7 +387,7 @@ process MULTIQC_EXPRESSION {
 
 process PLAN_SALMON_RUNS {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy'
+    publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
     path manifest
@@ -425,7 +425,7 @@ process SALMON_INDEX {
     tag "${index_key}"
     label 'process_high'
     conda "${workflow.projectDir}/../conf/expression.yml"
-    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "salmon_index_*"
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "salmon_index_*"
 
     input:
     tuple val(index_key), val(species_ids), path(transcripts, stageAs: 'tx/*'), val(genome_ids), path(genomes, stageAs: 'genome/*'), path(gffs, stageAs: 'gff/*')
@@ -477,7 +477,7 @@ process SALMON_QUANT {
     label 'process_high'
     maxForks 4
     conda "${workflow.projectDir}/../conf/expression.yml"
-    publishDir "${params.outdir}/12_expression/salmon", mode: 'copy', pattern: "*_quant"
+    publishDir "${params.outdir}/14_expression/salmon", mode: 'copy', pattern: "*_quant"
 
     input:
     tuple val(index_key), path(index), val(study_id), val(run_accession), path(readdir)
@@ -540,7 +540,7 @@ process SALMON_QUANT {
 
 process COLLECT_SALMON_COUNTS {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy'
+    publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
     path quants
@@ -578,7 +578,7 @@ process COLLECT_SALMON_COUNTS {
 
 process WRITE_EXPRESSION_HEATMAP {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "expression.html"
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "expression.html"
 
     input:
     path counts
@@ -597,8 +597,8 @@ process WRITE_EXPRESSION_HEATMAP {
     }
     def outdirText = params.outdir.toString()
     def reportDir = outdirText.startsWith("/")
-        ? "${outdirText}/11_curated"
-        : "${workflow.launchDir}/${outdirText}/11_curated"
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
     python3 ${py} \\
@@ -618,7 +618,7 @@ process WRITE_EXPRESSION_HEATMAP {
 
 process WRITE_EXPRESSION_TIMECOURSE {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "{timecourse.html,timecourse_profiles.tsv,timecourse_comparisons.tsv}"
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "{timecourse.html,timecourse_profiles.tsv,timecourse_comparisons.tsv}"
 
     input:
     path counts
@@ -639,8 +639,8 @@ process WRITE_EXPRESSION_TIMECOURSE {
     }
     def outdirText = params.outdir.toString()
     def reportDir = outdirText.startsWith("/")
-        ? "${outdirText}/11_curated"
-        : "${workflow.launchDir}/${outdirText}/11_curated"
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
     python3 ${py} \\
@@ -664,7 +664,7 @@ process WRITE_EXPRESSION_TIMECOURSE {
 
 process WRITE_EXPRESSION_NETWORK {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "network.html"
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "network.html"
 
     input:
     path edges
@@ -683,8 +683,8 @@ process WRITE_EXPRESSION_NETWORK {
     }
     def outdirText = params.outdir.toString()
     def reportDir = outdirText.startsWith("/")
-        ? "${outdirText}/11_curated"
-        : "${workflow.launchDir}/${outdirText}/11_curated"
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
     python3 ${py} \\
@@ -707,7 +707,7 @@ process WRITE_EXPRESSION_NETWORK {
 process WGCNA_EXPRESSION {
     label 'process_high'
     conda "${workflow.projectDir}/../conf/wgcna.yml"
-    publishDir "${params.outdir}/12_expression", mode: 'copy', pattern: "{wgcna_groups.tsv,wgcna_modules.tsv,wgcna_eigengenes.tsv,wgcna_power.tsv,wgcna_traits.tsv,wgcna_edges.tsv,wgcna.html}"
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "{wgcna_groups.tsv,wgcna_modules.tsv,wgcna_eigengenes.tsv,wgcna_power.tsv,wgcna_traits.tsv,wgcna_edges.tsv,wgcna.html}"
 
     input:
     path counts
@@ -736,8 +736,8 @@ process WGCNA_EXPRESSION {
     }
     def outdirText = params.outdir.toString()
     def reportDir = outdirText.startsWith("/")
-        ? "${outdirText}/11_curated"
-        : "${workflow.launchDir}/${outdirText}/11_curated"
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
     python3 ${py} prepare \\
@@ -768,7 +768,7 @@ process WGCNA_EXPRESSION {
 
 process SUMMARIZE_EXPRESSION {
     label 'process_low'
-    publishDir "${params.outdir}/12_expression", mode: 'copy'
+    publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
     path targets

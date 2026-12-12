@@ -2,7 +2,7 @@
 """Report page that shows the MultiQC report inside the shared navigation.
 
 The curated copy gets its own multiqc_report.html beside it. Nextflow
-publishes 12_expression only after the task succeeds, so a page that pointed
+publishes 14_expression only after the task succeeds, so a page that pointed
 there could be written while its report never arrived.
 """
 
@@ -43,7 +43,7 @@ def render(iframe: str) -> str:
         + '<section class="panel">'
         + f'<iframe class="mqc" src="{esc(src)}" title="MultiQC report"></iframe>'
         + f'<p class="note"><a href="{esc(src)}">Open the MultiQC report directly</a>. '
-        + "Per-sample FastQC pages are in 12_expression/fastqc.</p>"
+        + "Per-sample FastQC pages are in 14_expression/fastqc.</p>"
         + "</section>"
     )
     return page(

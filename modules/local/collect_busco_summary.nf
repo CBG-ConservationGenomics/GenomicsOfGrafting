@@ -1,6 +1,6 @@
 process COLLECT_BUSCO_SUMMARY {
     label 'process_low'
-    publishDir "${params.outdir}/02b_busco", mode: 'copy'
+    publishDir "${params.outdir}/04_busco", mode: 'copy'
 
     input:
     path metrics_files

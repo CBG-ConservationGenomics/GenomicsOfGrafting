@@ -4,7 +4,7 @@ nextflow.enable.dsl = 2
 /*
  * GPU-server AlphaFold / ColabFold workflow
  *
- * Run this ON the GPU machine after copying results/08_alphafold_inputs/alphafold_inputs:
+ * Run this ON the GPU machine after copying results/11_alphafold_inputs/alphafold_inputs:
  *
  *   nextflow run workflows/alphafold.nf -profile gpu \
  *     --alphafold_inputs /data/handoff/alphafold_inputs \
@@ -29,7 +29,7 @@ params.colabfold_cache  = ''
 params.af_msa_mode      = ''          // empty keeps ColabFold's remote MSA search
 
 if (!params.alphafold_inputs) {
-    error "Set --alphafold_inputs to the handoff directory (…/08_alphafold_inputs/alphafold_inputs)"
+    error "Set --alphafold_inputs to the handoff directory (…/11_alphafold_inputs/alphafold_inputs)"
 }
 
 process RUN_COLABFOLD {

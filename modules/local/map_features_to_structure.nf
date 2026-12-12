@@ -1,6 +1,6 @@
 process MAP_FEATURES_TO_STRUCTURE {
     label 'process_low'
-    publishDir "${params.outdir}/09_structure_comparison/features", mode: 'copy'
+    publishDir "${params.outdir}/12_structure_comparison/features", mode: 'copy'
 
     input:
     path features

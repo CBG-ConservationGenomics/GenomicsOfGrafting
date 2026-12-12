@@ -1,6 +1,6 @@
 process COMPUTE_SURFACE_RSA {
     label 'process_low'
-    publishDir "${params.outdir}/09_structure_comparison/surface", mode: 'copy'
+    publishDir "${params.outdir}/12_structure_comparison/surface", mode: 'copy'
 
     input:
     path models_dir

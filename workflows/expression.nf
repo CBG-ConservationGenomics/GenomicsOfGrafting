@@ -11,15 +11,15 @@ nextflow.enable.dsl = 2
  * samples. Promoter motifs use the chromosome FASTA and GFF written by main.nf.
  *
  *   nextflow run workflows/expression.nf -profile hpc,conda \
- *     --crosswalk test_out03/05_selected_orthogroups/gene_id_crosswalk.tsv \
- *     --families test_out03/05_selected_orthogroups/selected_orthogroups.tsv \
+ *     --crosswalk test_out03/06_selected_orthogroups/gene_id_crosswalk.tsv \
+ *     --families test_out03/06_selected_orthogroups/selected_orthogroups.tsv \
  *     --download_reads true \
  *     --expression_studies melnyk2018 \
  *     --outdir test_out03
  *
  *   nextflow run workflows/expression.nf -profile hpc,conda \
- *     --crosswalk test_out03/05_selected_orthogroups/gene_id_crosswalk.tsv \
- *     --families test_out03/05_selected_orthogroups/selected_orthogroups.tsv \
+ *     --crosswalk test_out03/06_selected_orthogroups/gene_id_crosswalk.tsv \
+ *     --families test_out03/06_selected_orthogroups/selected_orthogroups.tsv \
  *     --counts counts.tsv \
  *     --samples data/expression_samples.example.tsv \
  *     --outdir test_out03
@@ -82,10 +82,10 @@ workflow {
     def outRoot = outdirText.startsWith("/") ? file(outdirText) : file("${workflow.launchDir}/${outdirText}")
     def crosswalk = params.crosswalk
         ? file(params.crosswalk)
-        : file("${outRoot}/05_selected_orthogroups/gene_id_crosswalk.tsv")
+        : file("${outRoot}/06_selected_orthogroups/gene_id_crosswalk.tsv")
     def families = params.families
         ? file(params.families)
-        : file("${outRoot}/05_selected_orthogroups/selected_orthogroups.tsv")
+        : file("${outRoot}/06_selected_orthogroups/selected_orthogroups.tsv")
     if (!crosswalk.exists()) {
         error "Gene crosswalk not found: ${crosswalk}. Run main.nf first or set --crosswalk."
     }
@@ -287,20 +287,20 @@ workflow {
         ch_promoters,
     )
 
-    def candidateSites = file("${outRoot}/11_curated/pair_site_differences.tsv")
-    def candidateFamilies = file("${outRoot}/07_tables/gene_families_of_interest.tsv")
+    def candidateSites = file("${outRoot}/15_curated/pair_site_differences.tsv")
+    def candidateFamilies = file("${outRoot}/13_tables/gene_families_of_interest.tsv")
     if (candidateSites.exists() && candidateFamilies.exists()) {
         def present = { String relative ->
             def candidate = file("${outRoot}/${relative}")
             candidate.exists() ? candidate : empty
         }
         WRITE_CANDIDATE_PAGE(
-            present("09_structure_comparison/structure_comparison_summary.tsv"),
+            present("12_structure_comparison/structure_comparison_summary.tsv"),
             empty,
             empty,
             candidateFamilies,
-            present("10_evolutionary_patterns/divergence/divergence_vs_phenotype.tsv"),
-            present("10_evolutionary_patterns/graft_candidate_ranking.tsv"),
+            present("09_evolutionary_patterns/divergence/divergence_vs_phenotype.tsv"),
+            present("09_evolutionary_patterns/graft_candidate_ranking.tsv"),
             empty,
             empty,
             SUMMARIZE_EXPRESSION.out.summary,
@@ -313,5 +313,5 @@ workflow {
 }
 
 workflow.onComplete {
-    log.info "Expression results -> ${params.outdir}/12_expression/"
+    log.info "Expression results -> ${params.outdir}/14_expression/"
 }

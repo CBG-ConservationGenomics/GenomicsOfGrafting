@@ -53,9 +53,9 @@ def helpMessage() {
                               False also repeats protein QC, CDS QC, BUSCO, and OrthoFinder.
       --reuse_proteome_qc     Skip protein QC when 02_clean_proteomes already has that species (default: true).
                               False also repeats CDS QC, BUSCO, and OrthoFinder.
-      --reuse_cds_qc          Skip CDS QC when 02_clean_cds already has that species (default: true).
+      --reuse_cds_qc          Skip CDS QC when 03_clean_cds already has that species (default: true).
                               False also repeats the candidate CDS check and codon alignments.
-      --reuse_busco           Skip BUSCO when 02b_busco/<species> already has metrics (default: true).
+      --reuse_busco           Skip BUSCO when 04_busco/<species> already has metrics (default: true).
                               False also repeats OrthoFinder.
       --busco_min_complete    Min Complete BUSCO % to keep a species (default: 90)
       --busco_lineage         Default lineage (default: embryophyta_odb10)
@@ -205,7 +205,7 @@ def loadReusePlan(List speciesIds) {
         "--reuse-busco", "${params.reuse_busco}",
         "--run-busco", "${params.run_busco}",
         "--run-patterns", "${params.run_evolutionary_patterns || params.run_graft_phenotype}",
-    ]
+    ].collect { it.toString() }
     def proc = new ProcessBuilder(cmd).start()
     def stdout = new ByteArrayOutputStream()
     def stderr = new ByteArrayOutputStream()
@@ -265,7 +265,7 @@ def existingBusco(Map meta) {
     if (!ReuseHolder.plan?.busco) {
         return null
     }
-    def dir = "${params.outdir}/02b_busco/${meta.id}"
+    def dir = "${params.outdir}/04_busco/${meta.id}"
     def metrics = nonempty("${dir}/${meta.id}.busco_metrics.tsv")
     def status = nonempty("${dir}/${meta.id}.busco_status.txt")
     if (!metrics || !status) {
@@ -442,7 +442,7 @@ def existingSelection() {
     if (!ReuseHolder.plan?.selection_current) {
         return null
     }
-    def dir = "${params.outdir}/05_selected_orthogroups"
+    def dir = "${params.outdir}/06_selected_orthogroups"
     def tsv = published("${dir}/selected_orthogroups.tsv")
     def list = published("${dir}/selected_orthogroups.txt")
     def crosswalk = published("${dir}/gene_id_crosswalk.tsv")
@@ -459,7 +459,7 @@ def existingCandidateCheck() {
     if (!ReuseHolder.plan?.candidate_cds_current) {
         return null
     }
-    def dir = "${params.outdir}/05_selected_orthogroups"
+    def dir = "${params.outdir}/06_selected_orthogroups"
     def summary = published("${dir}/candidate_cds_check.summary.txt")
     def report = published("${dir}/candidate_cds_check.tsv")
     if (!summary || !report || firstLine(summary).trim().toLowerCase() != 'pass') {
@@ -472,7 +472,7 @@ def existingCodonAlignments() {
     if (!ReuseHolder.plan?.codon_current) {
         return null
     }
-    def dir = "${params.outdir}/05b_codon_alignments"
+    def dir = "${params.outdir}/07_codon_alignments"
     def report = published("${dir}/codon_alignment_report.tsv")
     def alignments = new File(file("${dir}/codon_alignments").toString())
     if (!report || !alignments.isDirectory()) {
@@ -485,7 +485,7 @@ def existingIdentity() {
     if (!orthogroupsCurrent()) {
         return null
     }
-    def dir = "${params.outdir}/06_percent_identity"
+    def dir = "${params.outdir}/08_percent_identity"
     def pairwise = published("${dir}/pairwise_percent_identity.tsv")
     def summary = published("${dir}/summary_percent_identity.tsv")
     def pairs = published("${dir}/identity_matrix_pairs.tsv")
@@ -501,7 +501,7 @@ def existingReport() {
     if (!orthogroupsCurrent()) {
         return null
     }
-    def dir = "${params.outdir}/07_tables"
+    def dir = "${params.outdir}/13_tables"
     def table = published("${dir}/gene_families_of_interest.tsv")
     def wide = published("${dir}/gene_families_pctid_by_species.tsv")
     if (!table || !wide) {
@@ -514,7 +514,7 @@ def existingHandoff() {
     if (!orthogroupsCurrent()) {
         return null
     }
-    def dir = new File(file("${params.outdir}/08_alphafold_inputs/alphafold_inputs").toString())
+    def dir = new File(file("${params.outdir}/11_alphafold_inputs/alphafold_inputs").toString())
     def manifest = published("${dir}/manifest.tsv")
     if (!params.reuse_outputs || !dir.isDirectory() || !manifest) {
         return null
@@ -530,7 +530,7 @@ def existingCurated() {
     if (!orthogroupsCurrent()) {
         return null
     }
-    def dir = "${params.outdir}/11_curated"
+    def dir = "${params.outdir}/15_curated"
     def pages = ["index.html", "genomes.html", "protein_alignments.html", "codon_alignments.html", "structures.html"]
     if (!pages.every { published("${dir}/${it}") }) {
         return null
@@ -571,7 +571,7 @@ def existingCdsQc(Map meta) {
     if (!ReuseHolder.plan?.cds_qc) {
         return null
     }
-    def dir = "${params.outdir}/02_clean_cds"
+    def dir = "${params.outdir}/03_clean_cds"
     def report = nonempty("${dir}/${meta.id}.cds_qc_report.tsv")
     if (!report || !firstLine(report).contains("n_cds_kept")) {
         return null
@@ -717,7 +717,7 @@ workflow {
         .set { ch_id_split }
 
     // Align CDS to retained proteins (same IDs); trim ORFs when transcripts include UTRs.
-    // A species already in 02_clean_cds is not processed again.
+    // A species already in 03_clean_cds is not processed again.
     ch_raw_cds_split.qc
         .join(ch_fasta_split.cds, by: 0)
         .join(ch_id_split.cds, by: 0)
@@ -804,7 +804,7 @@ workflow {
                 def n = rows.size()
                 def min_n = params.busco_min_species as int
                 if (n < min_n) {
-                    error "BUSCO gate: only ${n} species passed (>= ${params.busco_min_complete}% Complete). Need >= ${min_n}. See ${params.outdir}/02b_busco/"
+                    error "BUSCO gate: only ${n} species passed (>= ${params.busco_min_complete}% Complete). Need >= ${min_n}. See ${params.outdir}/04_busco/"
                 }
                 log.info "BUSCO gate: ${n} species passed (>= ${params.busco_min_complete}% Complete)"
                 rows
@@ -836,7 +836,7 @@ workflow {
     }
 
     // OrthoFinder (MSA mode so alignments are available for %ID).
-    // A finished Results_* directory in 03_orthofinder is used as-is.
+    // A finished Results_* directory in 05_orthofinder is used as-is.
     def orthofinderPrior = existingOrthofinder()
     if (orthofinderPrior && speciesIdsCurrent()) {
         log.info "Reusing OrthoFinder results: ${orthofinderPrior.results}"
@@ -939,10 +939,10 @@ workflow {
                     def verdict = lines ? lines[0].trim() : "fail"
                     def detail = lines.drop(1).join(" ")
                     if (verdict == "fail" && params.candidate_cds_strict) {
-                        error "Candidate CDS check failed. ${detail} See ${params.outdir}/05_selected_orthogroups/candidate_cds_check.tsv"
+                        error "Candidate CDS check failed. ${detail} See ${params.outdir}/06_selected_orthogroups/candidate_cds_check.tsv"
                     }
                     if (verdict == "fail") {
-                        log.warn "Candidate CDS check found mismatches. ${detail} See ${params.outdir}/05_selected_orthogroups/candidate_cds_check.tsv"
+                        log.warn "Candidate CDS check found mismatches. ${detail} See ${params.outdir}/06_selected_orthogroups/candidate_cds_check.tsv"
                     } else {
                         log.info "Candidate CDS check passed. ${detail}"
                     }
@@ -995,15 +995,15 @@ workflow {
     }
 
     // Extract only selected OG proteins for annotation
-    def proteinsPrior = published("${params.outdir}/05_selected_orthogroups/selected_og_proteins.faa")
+    def proteinsPrior = published("${params.outdir}/06_selected_orthogroups/selected_og_proteins.faa")
     if (proteinsPrior && existingOrthofinder() && !speciesIdsCurrent()) {
         log.warn "Selected proteins still use the long OrthoFinder species prefix; extracting them again"
         proteinsPrior = null
     } else if (proteinsPrior && !orthogroupsCurrent()) {
         proteinsPrior = null
     }
-    def proteinOgs = published("${params.outdir}/05_selected_orthogroups/selected_og_proteins.ogs")
-    def selectedTable = nonempty("${params.outdir}/05_selected_orthogroups/selected_orthogroups.tsv")
+    def proteinOgs = published("${params.outdir}/06_selected_orthogroups/selected_og_proteins.ogs")
+    def selectedTable = nonempty("${params.outdir}/06_selected_orthogroups/selected_orthogroups.tsv")
     if (proteinsPrior && !sameOrthogroups(proteinOgs, selectedTable)) {
         log.warn "Selected proteins do not list the same orthogroups; extracting them again"
         proteinsPrior = null
@@ -1019,10 +1019,10 @@ workflow {
         discard(ch_proteomes)
     }
 
-    def eggnogPrior = params.run_eggnog ? published("${params.outdir}/04_annotation/eggnog/eggnog.emapper.annotations") : null
-    def ipsPrior = params.run_interproscan ? published("${params.outdir}/04_annotation/interproscan/interproscan.tsv") : null
-    def signalpPrior = params.run_signalp ? published("${params.outdir}/04_annotation/signalp/signalp.tsv") : null
-    def tmPrior = params.run_deeptmhmm ? published("${params.outdir}/04_annotation/deeptmhmm/deeptmhmm.tsv") : null
+    def eggnogPrior = params.run_eggnog ? published("${params.outdir}/10_annotation/eggnog/eggnog.emapper.annotations") : null
+    def ipsPrior = params.run_interproscan ? published("${params.outdir}/10_annotation/interproscan/interproscan.tsv") : null
+    def signalpPrior = params.run_signalp ? published("${params.outdir}/10_annotation/signalp/signalp.tsv") : null
+    def tmPrior = params.run_deeptmhmm ? published("${params.outdir}/10_annotation/deeptmhmm/deeptmhmm.tsv") : null
     if (!proteinsPrior && (eggnogPrior || ipsPrior || signalpPrior || tmPrior)) {
         log.warn "Annotations will be run again because the selected proteins are being extracted again"
         eggnogPrior = null
@@ -1127,7 +1127,7 @@ workflow {
     // Evolutionary patterns (selection, convergence, ASR, divergence)
     // BEFORE the AlphaFold handoff, so folding can follow that evidence.
     def runPatterns = params.run_evolutionary_patterns || params.run_graft_phenotype
-    def rankingPrior = runPatterns ? published("${params.outdir}/10_evolutionary_patterns/graft_candidate_ranking.tsv") : null
+    def rankingPrior = runPatterns ? published("${params.outdir}/09_evolutionary_patterns/graft_candidate_ranking.tsv") : null
     if (rankingPrior && (!ReuseHolder.plan.ranking_current || !speciesIdsCurrent())) {
         if (ReuseHolder.plan.ranking_reason) {
             log.warn ReuseHolder.plan.ranking_reason.toString()
@@ -1162,7 +1162,7 @@ workflow {
                         def files = list instanceof List ? list : [list]
                         files.findAll { it && it.exists() }.collect { f ->
                             def og = f.name.replaceAll(/\.codon\.fna$/, '')
-                            tuple(og, f, file("${params.outdir}/10_evolutionary_patterns/asr/${og}/${og}.treefile"))
+                            tuple(og, f, file("${params.outdir}/09_evolutionary_patterns/asr/${og}/${og}.treefile"))
                         }
                     }
             } else if (params.codon_alignments_dir) {
@@ -1328,14 +1328,14 @@ workflow.onComplete {
     Pipeline complete.
       Success : ${workflow.success}
       Outdir  : ${params.outdir}
-      BUSCO   : ${params.outdir}/02b_busco/
-      Tables  : ${params.outdir}/07_tables/
-      Curated : ${params.outdir}/11_curated/index.html
-      Genomes : ${params.outdir}/11_curated/genomes.html
-      Codons  : ${params.outdir}/11_curated/codon_alignments.html
-      Proteins: ${params.outdir}/11_curated/protein_alignments.html
-      Structures: ${params.outdir}/11_curated/structures.html
+      BUSCO   : ${params.outdir}/04_busco/
+      Tables  : ${params.outdir}/13_tables/
+      Curated : ${params.outdir}/15_curated/index.html
+      Genomes : ${params.outdir}/15_curated/genomes.html
+      Codons  : ${params.outdir}/15_curated/codon_alignments.html
+      Proteins: ${params.outdir}/15_curated/protein_alignments.html
+      Structures: ${params.outdir}/15_curated/structures.html
       Sources : ${params.outdir}/01_raw_proteomes/*.provenance.tsv
-      CDS check: ${params.candidate_cds ? params.outdir + '/05_selected_orthogroups/candidate_cds_check.tsv' : 'not requested'}
+      CDS check: ${params.candidate_cds ? params.outdir + '/06_selected_orthogroups/candidate_cds_check.tsv' : 'not requested'}
     """.stripIndent()
 }

@@ -1,6 +1,6 @@
 process RUN_ORTHOFINDER {
     label 'process_highmem'
-    publishDir "${params.outdir}/03_orthofinder", mode: 'copy'
+    publishDir "${params.outdir}/05_orthofinder", mode: 'copy'
 
     input:
     path proteomes

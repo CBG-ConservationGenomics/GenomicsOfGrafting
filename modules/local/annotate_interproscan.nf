@@ -1,6 +1,6 @@
 process ANNOTATE_INTERPROSCAN {
     label 'process_high'
-    publishDir "${params.outdir}/04_annotation/interproscan", mode: 'copy'
+    publishDir "${params.outdir}/10_annotation/interproscan", mode: 'copy'
 
     input:
     path fasta

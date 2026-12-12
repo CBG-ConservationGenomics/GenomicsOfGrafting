@@ -1,7 +1,7 @@
 process HYPHY_SELECTION {
     tag "${og_id}"
     label 'process_high'
-    publishDir "${params.outdir}/10_evolutionary_patterns/selection/${og_id}", mode: 'copy'
+    publishDir "${params.outdir}/09_evolutionary_patterns/selection/${og_id}", mode: 'copy'
 
     input:
     tuple val(og_id), path(codon_alignment), path(tree)

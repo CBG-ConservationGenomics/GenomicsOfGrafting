@@ -1,6 +1,6 @@
 process CHECK_CANDIDATE_CDS {
     label 'process_low'
-    publishDir "${params.outdir}/05_selected_orthogroups", mode: 'copy', pattern: "candidate_cds_check.*"
+    publishDir "${params.outdir}/06_selected_orthogroups", mode: 'copy', pattern: "candidate_cds_check.*"
 
     input:
     path crosswalk

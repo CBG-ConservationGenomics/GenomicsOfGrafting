@@ -1,6 +1,6 @@
 # AlphaFold integration (two-stage + CPU comparison)
 
-Paths below are under `--outdir`. That parameter defaults to `results`. The commands in the README use `test_out8`, which is one run directory on the cluster. The folder names (`08_alphafold_inputs/`, `09_structure_comparison/`, `11_curated/`) are the same in either directory.
+Paths below are under `--outdir`. That parameter defaults to `results`. The commands in the README use `test_out8`, which is one run directory on the cluster. The folder names (`11_alphafold_inputs/`, `12_structure_comparison/`, `15_curated/`) are the same in either directory.
 
 ## Recommended design
 
@@ -8,7 +8,7 @@ Paths below are under `--outdir`. That parameter defaults to `results`. The comm
 CPU server (main.nf)
   … → gene family tables
   → evolutionary patterns (selection, convergence, ASR, divergence)
-  → 08_alphafold_inputs/   handoff ranked by that evidence
+  → 11_alphafold_inputs/   handoff ranked by that evidence
         ↓ rsync
 GPU server (workflows/alphafold.nf)
   → ColabFold models (fold high fold_rank first)
@@ -22,7 +22,7 @@ CPU server (workflows/compare_structures.nf)
 Runs **after** `--run_evolutionary_patterns` when that flag is on, so
 `graft_candidate_ranking.tsv` can prioritize which OGs to stage.
 
-Writes `results/08_alphafold_inputs/alphafold_inputs/`:
+Writes `results/11_alphafold_inputs/alphafold_inputs/`:
 
 | File | Purpose |
 |------|---------|
@@ -43,7 +43,7 @@ GPU queue.
 ## 2. GPU folding (`workflows/alphafold.nf`)
 
 ```bash
-rsync -av results/08_alphafold_inputs/alphafold_inputs/ gpu:/data/handoff/alphafold_inputs/
+rsync -av results/11_alphafold_inputs/alphafold_inputs/ gpu:/data/handoff/alphafold_inputs/
 nextflow run workflows/alphafold.nf -profile gpu \
   --alphafold_inputs /data/handoff/alphafold_inputs \
   --outdir alphafold_results
@@ -57,9 +57,9 @@ After models are back on the CPU server:
 
 ```bash
 nextflow run workflows/compare_structures.nf -profile hpc,conda \
-  --alphafold_inputs results/08_alphafold_inputs/alphafold_inputs \
+  --alphafold_inputs results/11_alphafold_inputs/alphafold_inputs \
   --alphafold_models alphafold_results/models \
-  --alignments_dir results/03_orthofinder/OrthoFinder/Results_*/MultipleSequenceAlignments \
+  --alignments_dir results/05_orthofinder/OrthoFinder/Results_*/MultipleSequenceAlignments \
   --outdir results
 ```
 
@@ -67,10 +67,10 @@ Or call the script directly:
 
 ```bash
 bin/compare_structures.py \
-  --pairs results/08_alphafold_inputs/alphafold_inputs/pairs.tsv \
+  --pairs results/11_alphafold_inputs/alphafold_inputs/pairs.tsv \
   --models-dir alphafold_results/models \
-  --alignments-dir results/03_orthofinder/.../MultipleSequenceAlignments \
-  --outdir results/09_structure_comparison \
+  --alignments-dir results/05_orthofinder/.../MultipleSequenceAlignments \
+  --outdir results/12_structure_comparison \
   --min-plddt 50
 ```
 
@@ -83,15 +83,15 @@ bin/compare_structures.py \
 5. Superposes CA atoms (Biopython) → `ca_rmsd` and optional `superimposed/*.pdb`
 6. Records TM-scores with `USalign` from `conf/environment.yml`. If that binary is missing, a TM-score is calculated from the fitted alpha-carbon atoms
 
-### Outputs (`results/09_structure_comparison/`)
+### Outputs (`results/12_structure_comparison/`)
 
 | File | Contents |
 |------|----------|
 | `structure_comparison_summary.tsv` | Per-pair RMSD, n substitutions, TM-score |
 | `substitutions.tsv` | Each AA change with MSA column, resnums, pLDDT, `low_confidence` flag |
 | `superimposed/` | Ortholog PDBs fitted onto the reference |
-| `../11_curated/superimposed/` | Copy of `superimposed/`, plus the comparison tables, so `11_curated` can be shared on its own |
-| `../11_curated/structures/` | Those fitted PDBs, the reference models, and `substitutions.tsv` for the viewer |
+| `../15_curated/superimposed/` | Copy of `superimposed/`, plus the comparison tables, so `15_curated` can be shared on its own |
+| `../15_curated/structures/` | Those fitted PDBs, the reference models, and `substitutions.tsv` for the viewer |
 
 ### Params
 

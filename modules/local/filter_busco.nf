@@ -1,7 +1,7 @@
 process FILTER_BUSCO {
     tag "${meta.id}"
     label 'process_low'
-    publishDir "${params.outdir}/02b_busco/gate", mode: 'copy'
+    publishDir "${params.outdir}/04_busco/gate", mode: 'copy'
 
     input:
     tuple val(meta), path(fasta), path(id_map), path(metrics), path(status)

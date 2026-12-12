@@ -1,6 +1,6 @@
 process COMPARE_STRUCTURES {
     label 'process_medium'
-    publishDir "${params.outdir}/09_structure_comparison", mode: 'copy', pattern: '{structure_comparison_summary.tsv,substitutions.tsv,superimposed,superimposed/*,versions.yml}'
+    publishDir "${params.outdir}/12_structure_comparison", mode: 'copy', pattern: '{structure_comparison_summary.tsv,substitutions.tsv,superimposed,superimposed/*,versions.yml}'
 
     input:
     path pairs
@@ -25,17 +25,17 @@ process COMPARE_STRUCTURES {
     def usalign = params.usalign_bin ? "--usalign-bin ${params.usalign_bin}" : "--usalign-bin ''"
     // A relative --outdir must be anchored at the launch directory. Resolving
     // it from the task work directory writes the models somewhere else and
-    // leaves 11_curated/structures empty.
+    // leaves 15_curated/structures empty.
     def outdirText = params.outdir.toString()
     def reportStructures = outdirText.startsWith("/")
-        ? "${outdirText}/11_curated/structures"
-        : "${workflow.launchDir}/${outdirText}/11_curated/structures"
+        ? "${outdirText}/15_curated/structures"
+        : "${workflow.launchDir}/${outdirText}/15_curated/structures"
     def reportSuperimposed = outdirText.startsWith("/")
-        ? "${outdirText}/11_curated/superimposed"
-        : "${workflow.launchDir}/${outdirText}/11_curated/superimposed"
+        ? "${outdirText}/15_curated/superimposed"
+        : "${workflow.launchDir}/${outdirText}/15_curated/superimposed"
     def reportCurated = outdirText.startsWith("/")
-        ? "${outdirText}/11_curated"
-        : "${workflow.launchDir}/${outdirText}/11_curated"
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
 
@@ -93,15 +93,15 @@ PY
     echo "Report structures: \$(find '${reportStructures}' -type f -name '*.pdb' | wc -l) PDBs in ${reportStructures}"
     find '${reportStructures}' -type f -print
 
-    # The same fitted models, under the name used in 09_structure_comparison,
-    # so 11_curated can be copied on its own.
+    # The same fitted models, under the name used in 12_structure_comparison,
+    # so 15_curated can be copied on its own.
     if compgen -G "superimposed/*.pdb" > /dev/null; then
         rm -rf '${reportSuperimposed}'
         mkdir -p '${reportSuperimposed}'
         cp -a superimposed/. '${reportSuperimposed}/'
         cp -a substitutions.tsv structure_comparison_summary.tsv '${reportSuperimposed}/'
         cat > '${reportSuperimposed}/README.txt' <<'EOF'
-Fitted ortholog models from 09_structure_comparison/superimposed.
+Fitted ortholog models from 12_structure_comparison/superimposed.
 
 These are real copies, so this curated folder can be shared without the rest of the pipeline output.
 structures/ next to structures.html also holds these models, plus the reference PDBs and substitutions.tsv.

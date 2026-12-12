@@ -1,6 +1,6 @@
 process EXTRACT_SELECTED_PROTEINS {
     label 'process_low'
-    publishDir "${params.outdir}/05_selected_orthogroups", mode: 'copy'
+    publishDir "${params.outdir}/06_selected_orthogroups", mode: 'copy'
 
     input:
     path selected_tsv

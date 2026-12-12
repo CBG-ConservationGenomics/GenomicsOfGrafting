@@ -697,7 +697,7 @@ class ReadQcPageTest(unittest.TestCase):
     def test_report_copy_adds_the_qc_link(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            report = root / "11_curated"
+            report = root / "15_curated"
             report.mkdir()
             (report / "index.html").write_text(
                 '<nav class="nav" aria-label="Summary pages"><a href="index.html">Families</a></nav>'
@@ -815,7 +815,7 @@ class NetworkViewTest(unittest.TestCase):
         edges, modules, targets, plan = self._rows()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            report = root / "11_curated"
+            report = root / "15_curated"
             report.mkdir()
             (report / "index.html").write_text(
                 '<nav class="nav" aria-label="Summary pages"><a href="index.html">Families</a></nav>'
@@ -930,7 +930,7 @@ class WgcnaGateTest(unittest.TestCase):
     def test_assemble_writes_modules_power_and_the_page(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            report = root / "11_curated"
+            report = root / "15_curated"
             report.mkdir()
             (report / "index.html").write_text(
                 '<nav class="nav" aria-label="Summary pages"><a href="index.html">Families</a></nav>'

@@ -18,7 +18,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def _result(outdir: Path, name: str, species: list[str], *, marker: bool = True, complete: bool = True) -> Path:
-    result = outdir / "03_orthofinder" / "OrthoFinder" / name
+    result = outdir / "05_orthofinder" / "OrthoFinder" / name
     header = "Orthogroup\t" + "\t".join(f"{sid}.clean.faa" for sid in species) + "\n"
     _write(result / "Orthogroups" / "Orthogroups.tsv", header + "OG0001\tgene\n")
     (result / "MultipleSequenceAlignments").mkdir(parents=True, exist_ok=True)
@@ -30,7 +30,7 @@ def _result(outdir: Path, name: str, species: list[str], *, marker: bool = True,
 
 
 def _busco(outdir: Path, species_id: str, verdict: str) -> None:
-    _write(outdir / "02b_busco" / species_id / f"{species_id}.busco_status.txt", verdict + "\n")
+    _write(outdir / "04_busco" / species_id / f"{species_id}.busco_status.txt", verdict + "\n")
 
 
 def _stamp(path: Path, source: Path) -> None:
@@ -82,7 +82,7 @@ class ReuseDecisionTest(unittest.TestCase):
         newer = _result(self.outdir, "Results_A", species)
         os.utime(newer, (1_800_000_000, 1_800_000_000))
         _write(
-            self.outdir / "05_selected_orthogroups" / "selected_orthogroups.tsv",
+            self.outdir / "06_selected_orthogroups" / "selected_orthogroups.tsv",
             "Orthogroup\tgenes_of_interest\nOG0001\tWOX4\n",
         )
         _stamp(self.outdir / reuse.GENE_STAMP, self.genes)
@@ -108,7 +108,7 @@ class ReuseDecisionTest(unittest.TestCase):
             _busco(self.outdir, sid, "pass")
         complete = _result(self.outdir, "Results_old", ["Ath", "Sly"])
         os.utime(complete, (1_700_000_000, 1_700_000_000))
-        partial = self.outdir / "03_orthofinder" / "OrthoFinder" / "Results_new"
+        partial = self.outdir / "05_orthofinder" / "OrthoFinder" / "Results_new"
         _write(partial / "Orthogroups" / "Orthogroups.tsv", "Orthogroup\tAth.clean.faa\nOG1\tx\n")
         os.utime(partial, (1_900_000_000, 1_900_000_000))
         plan = self.plan()
@@ -120,7 +120,7 @@ class ReuseDecisionTest(unittest.TestCase):
         result = _result(self.outdir, "Results_Dec", ["Ath", "Sly"], marker=False)
         os.utime(result, (1_800_000_000, 1_800_000_000))
         _write(
-            self.outdir / "05_selected_orthogroups" / "selected_orthogroups.tsv",
+            self.outdir / "06_selected_orthogroups" / "selected_orthogroups.tsv",
             "Orthogroup\tgenes_of_interest\nOG0001\tWOX4\n",
         )
         plan = self.plan()
@@ -130,10 +130,10 @@ class ReuseDecisionTest(unittest.TestCase):
 
     def test_missing_orthofinder_does_not_reuse_downstream(self) -> None:
         _write(
-            self.outdir / "05_selected_orthogroups" / "selected_orthogroups.tsv",
+            self.outdir / "06_selected_orthogroups" / "selected_orthogroups.tsv",
             "Orthogroup\tgenes_of_interest\nOG0001\tWOX4\n",
         )
-        _write(self.outdir / "11_curated" / "index.html", "<html></html>\n")
+        _write(self.outdir / "15_curated" / "index.html", "<html></html>\n")
         plan = self.plan()
         self.assertIsNone(plan["orthofinder_dir"])
         self.assertFalse(plan["orthofinder_current"])
@@ -197,7 +197,7 @@ class ReuseDecisionTest(unittest.TestCase):
 
     def test_a_species_without_busco_does_not_reuse_orthofinder(self) -> None:
         self._ready(["Ath", "Sly"])
-        (self.outdir / "02b_busco" / "Sly" / "Sly.busco_status.txt").unlink()
+        (self.outdir / "04_busco" / "Sly" / "Sly.busco_status.txt").unlink()
         plan = self.plan()
         self.assertIsNone(plan["orthofinder_dir"])
         self.assertIn("no BUSCO result", plan["orthofinder_reason"])
@@ -228,7 +228,7 @@ class ReuseDecisionTest(unittest.TestCase):
     def test_candidate_check_follows_selection_and_cds(self) -> None:
         self._ready()
         _write(self.outdir / reuse.CANDIDATE_SUMMARY, "pass\n")
-        _write(self.outdir / "02_clean_cds" / "Ath.cds_qc_report.tsv", "n_cds_kept\n1\n")
+        _write(self.outdir / "03_clean_cds" / "Ath.cds_qc_report.tsv", "n_cds_kept\n1\n")
         matched = self.plan()
         self.assertTrue(matched["candidate_cds_current"])
         rerun = self.plan(reuse_cds_qc=False)

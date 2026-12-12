@@ -1,7 +1,7 @@
 process QC_CDS {
     tag "${meta.id}"
     label 'process_low'
-    publishDir "${params.outdir}/02_clean_cds", mode: 'copy'
+    publishDir "${params.outdir}/03_clean_cds", mode: 'copy'
 
     input:
     tuple val(meta), path(cds), path(proteins), path(id_map)

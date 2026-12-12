@@ -1,6 +1,6 @@
 process MAKE_REPORT {
     label 'process_low'
-    publishDir "${params.outdir}/07_tables", mode: 'copy'
+    publishDir "${params.outdir}/13_tables", mode: 'copy'
 
     input:
     path selected_ogs

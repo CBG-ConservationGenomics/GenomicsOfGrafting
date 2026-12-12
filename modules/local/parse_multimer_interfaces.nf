@@ -1,6 +1,6 @@
 process PARSE_MULTIMER_INTERFACES {
     label 'process_low'
-    publishDir "${params.outdir}/09_structure_comparison/multimer_interfaces", mode: 'copy'
+    publishDir "${params.outdir}/12_structure_comparison/multimer_interfaces", mode: 'copy'
 
     input:
     path models_dir

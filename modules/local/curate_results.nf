@@ -1,6 +1,6 @@
 process CURATE_RESULTS {
     label 'process_low'
-    publishDir "${params.outdir}/11_curated", mode: 'copy'
+    publishDir "${params.outdir}/15_curated", mode: 'copy'
 
     input:
     path families

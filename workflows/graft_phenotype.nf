@@ -54,7 +54,7 @@ workflow {
             .fromPath("${params.codon_alignments_dir}/*.{fa,fasta,fna}")
             .map { f ->
                 def og = f.simpleName
-                def tree = file("${params.outdir}/10_evolutionary_patterns/asr/${og}/${og}.treefile")
+                def tree = file("${params.outdir}/09_evolutionary_patterns/asr/${og}/${og}.treefile")
                 tuple(og, f, tree)
             }
     } else {
@@ -73,5 +73,5 @@ workflow {
 }
 
 workflow.onComplete {
-    log.info "Evolutionary patterns done → ${params.outdir}/10_evolutionary_patterns/"
+    log.info "Evolutionary patterns done → ${params.outdir}/09_evolutionary_patterns/"
 }

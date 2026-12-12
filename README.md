@@ -42,7 +42,7 @@ Produce:
 | **OrthoFinder** | MSA mode; emits OGs, alignments, species tree, gene trees |
 | **GOI selection** | Gene symbol or locus id, optionally with genus and species. A bare AGI, Solyc, Niben, or Cp locus names its species |
 | **Candidate CDS check** | Optional characterized CDS FASTA. A resolved gene missing from that file is looked up in the CDS downloaded with the genome |
-| **Codon MSAs** | Protein-alignment-guided projection of CDS (pal2nal-style) → `05b_codon_alignments/` |
+| **Codon MSAs** | Protein-alignment-guided projection of CDS (pal2nal-style) → `07_codon_alignments/` |
 | **Annotation** | eggNOG-mapper, InterProScan, SignalP, DeepTMHMM on selected OG proteins |
 | **% identity** | From OrthoFinder MSAs; reference = matched GOI (`auto`) or fixed species |
 | **Report tables** | Polished family table + wide %ID-by-species |
@@ -99,7 +99,7 @@ Produce:
 │                    AlphaFold handoff (fold_rank from ranking)                          │
 │                                      │                                                 │
 │                                      ▼                                                 │
-│                    11_curated/index.html  ← browsable report of the tables             │
+│                    15_curated/index.html  ← browsable report of the tables             │
 └────────────────────────────────────────────────────────────────────────────────────────┘
                     │                                      │
                     ▼                                      ▼
@@ -118,7 +118,7 @@ Secondary entrypoints:
 | `workflows/compare_structures.nf` | Post-AF structure comparison |
 | `workflows/expression.nf` | Public graft-junction RNA-seq: study plan, FastQC/MultiQC, Salmon, heatmap, Spearman network, WGCNA, promoters |
 
-Expression reads the characterized genes from `gene_id_crosswalk.tsv` and the public junction datasets in `data/graft_junction_rnaseq.tsv`. `--download_reads true` fetches the SRA FASTQs and runs FastQC and MultiQC. `--quantify true` estimates counts with Salmon. The heatmap, Spearman network, Read QC page, and WGCNA page are copied to `11_curated/`. See [`docs/expression.md`](docs/expression.md).
+Expression reads the characterized genes from `gene_id_crosswalk.tsv` and the public junction datasets in `data/graft_junction_rnaseq.tsv`. `--download_reads true` fetches the SRA FASTQs and runs FastQC and MultiQC. `--quantify true` estimates counts with Salmon. The heatmap, Spearman network, Read QC page, and WGCNA page are copied to `15_curated/`. See [`docs/expression.md`](docs/expression.md).
 
 ---
 
@@ -172,8 +172,8 @@ To read files that are already on the server, copy `conf/local_genomes.example.y
 
 - Retain CDS matching cleaned proteins via id map  
 - If the download is cDNA/transcript (Nben), find the ORF that translates to the protein  
-- Output: `results/02_clean_cds/`
-- If `<species>.cds_qc_report.tsv` is already in `02_clean_cds/`, CDS QC is skipped and `<species>.clean.cds.fna` is reused when it exists. `--reuse_cds_qc false` runs it again, and the candidate CDS check and codon alignments with it.
+- Output: `results/03_clean_cds/`
+- If `<species>.cds_qc_report.tsv` is already in `03_clean_cds/`, CDS QC is skipped and `<species>.clean.cds.fna` is reused when it exists. `--reuse_cds_qc false` runs it again, and the candidate CDS check and codon alignments with it.
 
 ### 4. BUSCO gate
 
@@ -182,15 +182,15 @@ To read files that are already on the server, copy `conf/local_genomes.example.y
 - Default threshold: **90%** (`--busco_min_complete`)  
 - Failing species are excluded from OrthoFinder onward  
 - Pipeline errors if fewer than `--busco_min_species` (default 2) pass  
-- Output: `results/02b_busco/`
-- If `02b_busco/<species>/<species>.busco_metrics.tsv` and `busco_status.txt` are already present, BUSCO is not run again for that species. The saved pass/fail is reused, so change `--busco_min_complete` only with `--reuse_busco false`. That flag also runs OrthoFinder again.
-- A later step is skipped only when its published files are already in `--outdir` and still match the inputs of this run. OrthoFinder is reused from the newest complete `03_orthofinder/OrthoFinder/Results_*` directory, and only when that directory lists the species this run will include. Selection is reused only when it recorded the current gene list. The evolutionary-pattern ranking is reused only when it recorded the current graft table and the same orthogroups. Percent identity, the family tables, the selected proteins, annotations, the AlphaFold handoff, and the curated report are reused only for that same orthogroup set. A removed family is not kept, and a missing selected-orthogroup table is not treated as a match. The candidate CDS check is reused only when selection and CDS QC are reused and its first line is `pass`. Deleting `03_orthofinder` runs OrthoFinder again and does not keep selection, identity, the family tables, the ranking, the handoff, or the curated report from the previous orthogroup ids. The first resume after these checks were added selects orthogroups again and, when evolutionary patterns are on, calculates the ranking again, so those steps can record the gene list and the graft table. `--reuse_outputs false` runs every step again.
+- Output: `results/04_busco/`
+- If `04_busco/<species>/<species>.busco_metrics.tsv` and `busco_status.txt` are already present, BUSCO is not run again for that species. The saved pass/fail is reused, so change `--busco_min_complete` only with `--reuse_busco false`. That flag also runs OrthoFinder again.
+- A later step is skipped only when its published files are already in `--outdir` and still match the inputs of this run. OrthoFinder is reused from the newest complete `05_orthofinder/OrthoFinder/Results_*` directory, and only when that directory lists the species this run will include. Selection is reused only when it recorded the current gene list. The evolutionary-pattern ranking is reused only when it recorded the current graft table and the same orthogroups. Percent identity, the family tables, the selected proteins, annotations, the AlphaFold handoff, and the curated report are reused only for that same orthogroup set. A removed family is not kept, and a missing selected-orthogroup table is not treated as a match. The candidate CDS check is reused only when selection and CDS QC are reused and its first line is `pass`. Deleting `05_orthofinder` runs OrthoFinder again and does not keep selection, identity, the family tables, the ranking, the handoff, or the curated report from the previous orthogroup ids. The first resume after these checks were added selects orthogroups again and, when evolutionary patterns are on, calculates the ranking again, so those steps can record the gene list and the graft table. `--reuse_outputs false` runs every step again.
 
 ### 5. OrthoFinder
 
 - `-M msa` so MSAs exist for %ID and codon projection  
 - Emits orthogroups, MSAs, rooted species tree, gene trees  
-- Output: `results/03_orthofinder/`
+- Output: `results/05_orthofinder/`
 
 ### 6. Genes of interest → orthogroups
 
@@ -226,7 +226,7 @@ The pipeline translates that CDS and aligns it to the cleaned annotation protein
 
 The genome download already fetches the whole CDS for each species. For Arabidopsis that file is the TAIR10.1 CDS from NCBI assembly `GCF_000001735.4`, published as `01_raw_proteomes/Ath.cds.fna`. A candidate that is not in `--candidate_cds` is looked up in that file. An AGI name matches `[locus_tag=AT4G35550]` or `[db_xref=TAIR:AT4G35550]`. A protein accession matches `[protein_id=NP_195280.1]` and selects one isoform when the locus has several. The other genes in the file stay out of the report. A sequence supplied in `--candidate_cds` is still the one that is compared.
 
-The report is `results/05_selected_orthogroups/candidate_cds_check.tsv`.
+The report is `results/06_selected_orthogroups/candidate_cds_check.tsv`.
 
 | status | Meaning |
 |--------|---------|
@@ -242,7 +242,7 @@ The report is `results/05_selected_orthogroups/candidate_cds_check.tsv`.
 
 Two names for one locus, such as GH9B3 and CEL3 for `AT1G71380`, share that one CDS when both resolved to the same protein. With `--candidate_cds_strict true` (the default), a mismatch, a bad sequence, or a header that matches more than one protein stops the run before functional annotation. `no_reference` also stops the run when `--candidate_cds_require_all true` (the default). A sequence for a gene that was not requested does not. Set `--candidate_cds_strict false` to write the report and continue.
 
-Output: `results/05_selected_orthogroups/`
+Output: `results/06_selected_orthogroups/`
 
 ### 7. Codon alignments
 
@@ -254,7 +254,7 @@ CDS:          ATGAAA ACT   TTCGTT
 codon MSA:    ATGAAA ACT --- TTCGTT
 ```
 
-Output: `results/05b_codon_alignments/OG*.codon.fna` and `codon_alignment_report.tsv`.  
+Output: `results/07_codon_alignments/OG*.codon.fna` and `codon_alignment_report.tsv`.  
 Alignment headers are matched to cleaned CDS even when OrthoFinder has rewritten `|` as `_`, kept only the accession, or stored an internal id (`0_42`) in `SequenceIDs.txt`. An `UNASSIGNED_` orthogroup has no protein MSA, so its report status is `unassigned_no_alignment`.  
 Used by HyPhy when `--run_hyphy true`.
 
@@ -271,9 +271,9 @@ Toggle with `--run_eggnog false`, etc. Point DB/tool installs with `--eggnog_dat
 
 ### 9. % identity and tables
 
-- Pairwise identity of every protein in the alignment, not only the species mean. Square matrices are in `results/06_percent_identity/identity_matrices/`. The characterized protein is the first row and column.  
+- Pairwise identity of every protein in the alignment, not only the species mean. Square matrices are in `results/08_percent_identity/identity_matrices/`. The characterized protein is the first row and column.  
 - Summary %ID versus that protein is still in `summary_percent_identity.tsv`  
-- Main table: `results/07_tables/gene_families_of_interest.tsv`  
+- Main table: `results/13_tables/gene_families_of_interest.tsv`  
 - Wide table: `gene_families_pctid_by_species.tsv`. `best_pct_id_*` is the closest protein from that species to the reference. `mean_pct_id_*` is still the average of every homolog from that species.
 
 Stages 10 and 11 always run in this order on the CPU: evolutionary patterns first, AlphaFold handoff last. Folding itself stays on the GPU.
@@ -292,7 +292,7 @@ Solanum lycopersicum,Nicotiana benthamiana,TRUE
 Arabidopsis thaliana,Solanum lycopersicum,FALSE
 ```
 
-`success` is `TRUE` or `FALSE`. Names are scientific names. Only the species in the current run are compared, and `10_evolutionary_patterns/traits/analyzed_species.tsv` records each of those species and whether the graft table has an entry for it.
+`success` is `TRUE` or `FALSE`. Names are scientific names. Only the species in the current run are compared, and `09_evolutionary_patterns/traits/analyzed_species.tsv` records each of those species and whether the graft table has an entry for it.
 
 Analyses:
 
@@ -309,10 +309,10 @@ Details: [`docs/graft_phenotype.md`](docs/graft_phenotype.md).
 
 ### 11. AlphaFold handoff (optional; last analysis step)
 
-1. **CPU** (`main.nf`, after evolutionary patterns when that flag is on): writes `results/08_alphafold_inputs/alphafold_inputs/`  
-   (`sequences/`, `manifest.tsv` sorted by `fold_rank`, `og_priority.tsv`, `pairs.tsv`). The `08_` folder name is unchanged; it is published after `10_evolutionary_patterns/`.  
+1. **CPU** (`main.nf`, after evolutionary patterns when that flag is on): writes `results/11_alphafold_inputs/alphafold_inputs/`  
+   (`sequences/`, `manifest.tsv` sorted by `fold_rank`, `og_priority.tsv`, `pairs.tsv`). The `08_` folder name is unchanged; it is published after `09_evolutionary_patterns/`.  
 2. **GPU** (`workflows/alphafold.nf -profile gpu`): ColabFold (fold high `fold_rank` first)  
-3. **CPU** (`workflows/compare_structures.nf`): CA RMSD, substitution list + pLDDT → `09_structure_comparison/`  
+3. **CPU** (`workflows/compare_structures.nf`): CA RMSD, substitution list + pLDDT → `12_structure_comparison/`  
 
 Shrink the GPU queue with `--af_max_ogs 20` or `--af_min_priority_score 5` (requires `--run_evolutionary_patterns true`).
 
@@ -322,7 +322,7 @@ See [`docs/alphafold_plan.md`](docs/alphafold_plan.md).
 
 ### 12. Curated report
 
-Written at the end of `main.nf` to `results/11_curated/`. Open `index.html` in a browser to search, sort, and expand each orthogroup. The OrthoFinder species tree is drawn at the top of the family table. The Name column is the gene symbol written with the characterized species. Best interspecific %ID is the closest protein from another species, and Features counts InterPro domains, a signal peptide, and transmembrane helices. Open a family to see its pairwise identity heatmap beside that family's OrthoFinder gene tree. The drawing uses the resolved gene tree when OrthoFinder wrote one (`Resolved_Gene_Trees`), and the tree in `Gene_Trees` otherwise. Rows follow that tree from top to bottom. The counts at the top are literature genes placed in an orthogroup, species included in the job, proteomes fetched from NCBI or a URL (a local file is not counted), and the time from job start until the report was written. `genomes.html` shows proteins and CDS per genome, a BUSCO composition bar, and a BUSCO heatmap. `protein_alignments.html` shows the OrthoFinder amino-acid alignment for each selected orthogroup. The candidate gene id is highlighted and listed first on that page and on the codon alignment. Checkboxes show or hide InterPro domains, SignalP signal peptides, DeepTMHMM transmembrane helices, and N-glycosylation sequons when those predictions exist. `codon_alignments.html` shows each CDS alignment projected onto that protein MSA, with the same checkboxes. `structures.html` opens AlphaFold models in Mol*. Choose the model files, or the superimposed PDBs plus the reference model, and color them by pLDDT, by those same domain tracks, or by amino-acid differences. The `tables/` folder holds copies of the family table, the wide % identity table, and, when those steps ran, the graft ranking, BUSCO summary, codon report, and AlphaFold queue.
+Written at the end of `main.nf` to `results/15_curated/`. Open `index.html` in a browser to search, sort, and expand each orthogroup. The OrthoFinder species tree is drawn at the top of the family table. The Name column is the gene symbol written with the characterized species. Best interspecific %ID is the closest protein from another species, and Features counts InterPro domains, a signal peptide, and transmembrane helices. Open a family to see its pairwise identity heatmap beside that family's OrthoFinder gene tree. The drawing uses the resolved gene tree when OrthoFinder wrote one (`Resolved_Gene_Trees`), and the tree in `Gene_Trees` otherwise. Rows follow that tree from top to bottom. The counts at the top are literature genes placed in an orthogroup, species included in the job, proteomes fetched from NCBI or a URL (a local file is not counted), and the time from job start until the report was written. `genomes.html` shows proteins and CDS per genome, a BUSCO composition bar, and a BUSCO heatmap. `protein_alignments.html` shows the OrthoFinder amino-acid alignment for each selected orthogroup. The candidate gene id is highlighted and listed first on that page and on the codon alignment. Checkboxes show or hide InterPro domains, SignalP signal peptides, DeepTMHMM transmembrane helices, and N-glycosylation sequons when those predictions exist. `codon_alignments.html` shows each CDS alignment projected onto that protein MSA, with the same checkboxes. `structures.html` opens AlphaFold models in Mol*. Choose the model files, or the superimposed PDBs plus the reference model, and color them by pLDDT, by those same domain tracks, or by amino-acid differences. The `tables/` folder holds copies of the family table, the wide % identity table, and, when those steps ran, the graft ranking, BUSCO summary, codon report, and AlphaFold queue.
 
 ---
 
@@ -352,16 +352,16 @@ screen -L nextflow run main.nf -profile hpc,conda --outdir test_out8 -resume
 ```bash
 nextflow run workflows/graft_phenotype.nf -profile hpc,conda \
   --graft_matrix data/graft_outcomes_11-09-2026.tsv \
-  --species_tree results/03_orthofinder/OrthoFinder/Results_*/Species_Tree/SpeciesTree_rooted.txt \
-  --og_list results/05_selected_orthogroups/selected_orthogroups.txt \
-  --alignments_dir results/03_orthofinder/OrthoFinder/Results_*/MultipleSequenceAlignments \
+  --species_tree results/05_orthofinder/OrthoFinder/Results_*/Species_Tree/SpeciesTree_rooted.txt \
+  --og_list results/06_selected_orthogroups/selected_orthogroups.txt \
+  --alignments_dir results/05_orthofinder/OrthoFinder/Results_*/MultipleSequenceAlignments \
   --outdir results
 ```
 
 ### AlphaFold on the GPU server
 
 ```bash
-rsync -av results/08_alphafold_inputs/alphafold_inputs/ gpu:/data/handoff/alphafold_inputs/
+rsync -av results/11_alphafold_inputs/alphafold_inputs/ gpu:/data/handoff/alphafold_inputs/
 
 nextflow run workflows/alphafold.nf -profile gpu \
   --alphafold_inputs /data/handoff/alphafold_inputs \
@@ -382,9 +382,9 @@ Then compare structures on CPU:
 
 ```bash
 nextflow run workflows/compare_structures.nf -profile hpc,conda \
-  --alphafold_inputs results/08_alphafold_inputs/alphafold_inputs \
+  --alphafold_inputs results/11_alphafold_inputs/alphafold_inputs \
   --alphafold_models alphafold_results/models \
-  --alignments_dir results/03_orthofinder/OrthoFinder/Results_*/MultipleSequenceAlignments \
+  --alignments_dir results/05_orthofinder/OrthoFinder/Results_*/MultipleSequenceAlignments \
   --outdir results
 ```
 
@@ -394,17 +394,17 @@ nextflow run workflows/compare_structures.nf -profile hpc,conda \
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda \
-  --crosswalk test_out8/05_selected_orthogroups/gene_id_crosswalk.tsv \
-  --families test_out8/05_selected_orthogroups/selected_orthogroups.tsv \
+  --crosswalk test_out8/06_selected_orthogroups/gene_id_crosswalk.tsv \
+  --families test_out8/06_selected_orthogroups/selected_orthogroups.tsv \
   --outdir test_out8
 ```
 
-`12_expression/study_plan.tsv` marks each catalog row `ready`, `no_candidate`, `no_genome`, or `deferred`. To download one ready study and quantify it with Salmon, add the reads and the CDS for that species. The first Salmon run builds a conda environment from `conf/expression.yml`.
+`14_expression/study_plan.tsv` marks each catalog row `ready`, `no_candidate`, `no_genome`, or `deferred`. To download one ready study and quantify it with Salmon, add the reads and the CDS for that species. The first Salmon run builds a conda environment from `conf/expression.yml`.
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda -resume \
-  --crosswalk test_out8/05_selected_orthogroups/gene_id_crosswalk.tsv \
-  --families test_out8/05_selected_orthogroups/selected_orthogroups.tsv \
+  --crosswalk test_out8/06_selected_orthogroups/gene_id_crosswalk.tsv \
+  --families test_out8/06_selected_orthogroups/selected_orthogroups.tsv \
   --download_reads true \
   --expression_studies melnyk2018 \
   --quantify true \
@@ -413,9 +413,9 @@ nextflow run workflows/expression.nf -profile hpc,conda -resume \
   --outdir test_out8
 ```
 
-FASTQs go to `12_expression/reads/`. Each ENA URL is tried as https, then http, then ftp, and a partial file is continued. Salmon builds one index per species set from `01_raw_proteomes/<species>.cds.fna`, with that species' chromosome FASTA appended as decoys. A heterograft whose `scion` and `rootstock` name two configured species is quantified against both transcriptomes and becomes one count column per species. Counts are Salmon `NumReads` summed by locus, in `salmon_counts.tsv`. `expression.html` is one heatmap per study and species: the heading names the species, and the rows are the characterized genes of that species, colored by log2(CPM + 1). A dot means that locus was not in the count matrix. `timecourse.html` compares the z-scored shape of an orthogroup across species at the hours both studies measured. A missing hour is filled in only between neighboring samples at most 48 hours apart, and that point is not part of the correlation. `network.html` is the Spearman page. It draws that correlation neighborhood for the same counts: one study and species at a time, named in the study menu and in the caption, a characterized gene or neighborhood in focus, and a control for how many of the strongest links to show. That graph is not a WGCNA module. Both pages are copied to `11_curated/`. When reads are downloaded, FastQC and MultiQC write `expression_qc.html` (navigation label Read QC): reads per sample, and, if Salmon also ran, the percent that mapped. That page is copied to `11_curated/` as well. A count matrix supplied with `--counts` does not invent those FASTQ checks. WGCNA runs in R on each study that has at least 15 samples (`--wgcna_min_samples`), one study at a time, and writes `wgcna.html`. The page lists which studies ran, which were skipped, the module of each characterized gene, and the eigengene correlations. It also draws each module from the signed adjacency at the soft-threshold power chosen inside that study. Grey is unassigned and is not linked. `wgcna_edges.tsv` holds those edges. The first WGCNA run builds a conda environment from `conf/wgcna.yml`. A smaller study is skipped and listed. The Spearman page stays in place.
+FASTQs go to `14_expression/reads/`. Each ENA URL is tried as https, then http, then ftp, and a partial file is continued. Salmon builds one index per species set from `01_raw_proteomes/<species>.cds.fna`, with that species' chromosome FASTA appended as decoys. A heterograft whose `scion` and `rootstock` name two configured species is quantified against both transcriptomes and becomes one count column per species. Counts are Salmon `NumReads` summed by locus, in `salmon_counts.tsv`. `expression.html` is one heatmap per study and species: the heading names the species, and the rows are the characterized genes of that species, colored by log2(CPM + 1). A dot means that locus was not in the count matrix. `timecourse.html` compares the z-scored shape of an orthogroup across species at the hours both studies measured. A missing hour is filled in only between neighboring samples at most 48 hours apart, and that point is not part of the correlation. `network.html` is the Spearman page. It draws that correlation neighborhood for the same counts: one study and species at a time, named in the study menu and in the caption, a characterized gene or neighborhood in focus, and a control for how many of the strongest links to show. That graph is not a WGCNA module. Both pages are copied to `15_curated/`. When reads are downloaded, FastQC and MultiQC write `expression_qc.html` (navigation label Read QC): reads per sample, and, if Salmon also ran, the percent that mapped. That page is copied to `15_curated/` as well. A count matrix supplied with `--counts` does not invent those FASTQ checks. WGCNA runs in R on each study that has at least 15 samples (`--wgcna_min_samples`), one study at a time, and writes `wgcna.html`. The page lists which studies ran, which were skipped, the module of each characterized gene, and the eigengene correlations. It also draws each module from the signed adjacency at the soft-threshold power chosen inside that study. Grey is unassigned and is not linked. `wgcna_edges.tsv` holds those edges. The first WGCNA run builds a conda environment from `conf/wgcna.yml`. A smaller study is skipped and listed. The Spearman page stays in place.
 
-Differential expression runs on those counts only after `control_class` is filled. Copy `sample_manifest.generated.tsv`, set each union or flank sample to `intact`, `wound`, `homograft`, `compatible_heterograft`, or `incompatible_heterograft`, and resume with `--sample_manifest`. Contrasts stay separate. They are not pooled into one graft-versus-control test. The Spearman page does not use that column. WGCNA still writes modules without it, and writes the eigengene-versus-class table once the column is filled. Promoter motif counts use `01_raw_proteomes/<species>.genome.fna` and the GFF from that same assembly. When `11_curated/candidates.html` already exists, this workflow rewrites it so each family shows that gene's strongest contrast, Spearman neighborhood, and promoter counts beside the sequence differences and the structure comparison. Details are in [`docs/expression.md`](docs/expression.md).
+Differential expression runs on those counts only after `control_class` is filled. Copy `sample_manifest.generated.tsv`, set each union or flank sample to `intact`, `wound`, `homograft`, `compatible_heterograft`, or `incompatible_heterograft`, and resume with `--sample_manifest`. Contrasts stay separate. They are not pooled into one graft-versus-control test. The Spearman page does not use that column. WGCNA still writes modules without it, and writes the eigengene-versus-class table once the column is filled. Promoter motif counts use `01_raw_proteomes/<species>.genome.fna` and the GFF from that same assembly. When `15_curated/candidates.html` already exists, this workflow rewrites it so each family shows that gene's strongest contrast, Spearman neighborhood, and promoter counts beside the sequence differences and the structure comparison. Details are in [`docs/expression.md`](docs/expression.md).
 
 ---
 
@@ -436,7 +436,7 @@ These defaults come from `nextflow.config`. `conf/server.config.example` is load
 | `--reuse_outputs` | `true` | Skip a step whose published files match this run. A changed gene list, species list, or graft table repeats the steps that read it |
 | `--reuse_downloads` | `true` | Skip download when that species is already in `01_raw_proteomes/`. False also repeats protein QC, CDS QC, BUSCO, and OrthoFinder |
 | `--reuse_proteome_qc` | `true` | Skip protein QC when `02_clean_proteomes/` already has the cleaned FASTA and id map. False also repeats CDS QC, BUSCO, and OrthoFinder |
-| `--reuse_cds_qc` | `true` | Skip CDS QC when `02_clean_cds/` already has the QC report. False also repeats the candidate CDS check and codon alignments |
+| `--reuse_cds_qc` | `true` | Skip CDS QC when `03_clean_cds/` already has the QC report. False also repeats the candidate CDS check and codon alignments |
 | `--reuse_busco` | `true` | Skip BUSCO when that species already has metrics and a pass/fail status. False also repeats OrthoFinder |
 | `--busco_min_complete` | `90` | Min Complete % to keep a species |
 | `--busco_lineage` | `embryophyta_odb10` | Default BUSCO lineage |
@@ -474,19 +474,19 @@ Database paths and any of the options above can be set in `conf/server.config.ex
 |------|----------|
 | `01_raw_proteomes/` | Downloaded proteins, CDS, GFF, chromosome FASTA (`*.genome.fna`), and `*.provenance.tsv` |
 | `02_clean_proteomes/` | QC’d proteins + id maps |
-| `02_clean_cds/` | QC’d CDS matching proteins |
-| `02b_busco/` | BUSCO summaries + pass/fail gate logs |
-| `03_orthofinder/` | Orthogroups, MSAs, species/gene trees |
-| `05_selected_orthogroups/` | GOI orthogroups, member FASTA, `gene_id_crosswalk.tsv`, and `candidate_cds_check.tsv` when `--candidate_cds` is set |
-| `05b_codon_alignments/` | Codon MSAs for selected OGs |
-| `04_annotation/` | eggNOG / InterProScan / SignalP / DeepTMHMM |
-| `06_percent_identity/` | Identity to the reference, plus an all-by-all matrix for each family |
-| `07_tables/` | Polished family tables |
-| `10_evolutionary_patterns/` | Selection, convergence, ancestral reconstruction, divergence, and ranking (before the handoff) |
-| `08_alphafold_inputs/` | GPU handoff package (written last; folder number kept) |
-| `09_structure_comparison/` | RMSD, substitutions, superimposed PDBs (after GPU folding) |
-| `11_curated/` | Family report (`index.html`), genomes, protein and codon alignments, structure viewer and comparisons (`structures.html`, `structure_comparisons.html`), candidates (`candidates.html`), and the expression pages (`expression.html`, `expression_qc.html` as Read QC, `timecourse.html` as Time courses, `network.html` as Spearman, `wgcna.html`) |
-| `12_expression/` | Graft-junction study plan, candidate gene targets, expression heatmaps, the Spearman neighborhood, the WGCNA module page and `wgcna_edges.tsv`, and other expression results when counts or a genome are provided |
+| `03_clean_cds/` | QC’d CDS matching proteins |
+| `04_busco/` | BUSCO summaries + pass/fail gate logs |
+| `05_orthofinder/` | Orthogroups, MSAs, species/gene trees |
+| `06_selected_orthogroups/` | GOI orthogroups, member FASTA, `gene_id_crosswalk.tsv`, and `candidate_cds_check.tsv` when `--candidate_cds` is set |
+| `07_codon_alignments/` | Codon MSAs for selected OGs |
+| `08_percent_identity/` | Identity to the reference, plus an all-by-all matrix for each family |
+| `09_evolutionary_patterns/` | Selection, convergence, ancestral reconstruction, divergence, and ranking |
+| `10_annotation/` | eggNOG / InterProScan / SignalP / DeepTMHMM |
+| `11_alphafold_inputs/` | GPU handoff package (after the evolutionary patterns) |
+| `12_structure_comparison/` | RMSD, substitutions, superimposed PDBs (after GPU folding) |
+| `13_tables/` | Polished family tables |
+| `14_expression/` | Graft-junction study plan, candidate gene targets, expression heatmaps, the Spearman neighborhood, the WGCNA module page and `wgcna_edges.tsv`, and other expression results when counts or a genome are provided |
+| `15_curated/` | Family report (`index.html`), genomes, protein and codon alignments, structure viewer and comparisons (`structures.html`, `structure_comparisons.html`), candidates (`candidates.html`), and the expression pages (`expression.html`, `expression_qc.html` as Read QC, `timecourse.html` as Time courses, `network.html` as Spearman, `wgcna.html`) |
 
 ---
 

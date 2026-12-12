@@ -27,17 +27,17 @@ Run the integrated workflow:
 
 ```bash
 nextflow run workflows/map_structure_features.nf -profile hpc,conda \
-  --proteins results/05_selected_orthogroups/selected_og_proteins.faa \
-  --signalp results/04_annotation/signalp/signalp.tsv \
-  --interproscan results/04_annotation/interproscan/interproscan.tsv \
-  --deeptmhmm results/04_annotation/deeptmhmm/deeptmhmm.tsv \
-  --eggnog results/04_annotation/eggnog/eggnog.emapper.annotations \
+  --proteins results/06_selected_orthogroups/selected_og_proteins.faa \
+  --signalp results/10_annotation/signalp/signalp.tsv \
+  --interproscan results/10_annotation/interproscan/interproscan.tsv \
+  --deeptmhmm results/10_annotation/deeptmhmm/deeptmhmm.tsv \
+  --eggnog results/10_annotation/eggnog/eggnog.emapper.annotations \
   --models_dir alphafold_results/models \
-  --substitutions results/09_structure_comparison/substitutions.tsv \
-  --alignments_dir results/03_orthofinder/.../MultipleSequenceAlignments \
-  --selected_ogs results/05_selected_orthogroups/selected_orthogroups.tsv \
+  --substitutions results/12_structure_comparison/substitutions.tsv \
+  --alignments_dir results/05_orthofinder/.../MultipleSequenceAlignments \
+  --selected_ogs results/06_selected_orthogroups/selected_orthogroups.tsv \
   --multimer_models_dir alphafold_multimer/models \
-  --multimer_manifest results/08_alphafold_inputs/multimer/manifest.tsv \
+  --multimer_manifest results/11_alphafold_inputs/multimer/manifest.tsv \
   --outdir results
 ```
 
@@ -59,8 +59,8 @@ nextflow run workflows/map_structure_features.nf -profile hpc,conda \
 ```bash
 parse_multimer_interfaces.py \
   --models-dir alphafold_multimer/models \
-  --manifest results/08_alphafold_inputs/multimer/manifest.tsv \
-  --outdir results/09_structure_comparison/multimer_interfaces \
+  --manifest results/11_alphafold_inputs/multimer/manifest.tsv \
+  --outdir results/12_structure_comparison/multimer_interfaces \
   --distance-cutoff 5.0 \
   --pae-cutoff 15.0 \
   --min-plddt 50
@@ -102,9 +102,9 @@ RSA = residue SASA / max ASA (Tien 2013). Default surface: RSA ≥ `0.25`.
 # After extract_sequence_features → protein_classifications.tsv
 compute_surface_rsa.py \
   --models-dir alphafold_results/models \
-  --classifications results/09_structure_comparison/features/protein_classifications.tsv \
-  --substitutions results/09_structure_comparison/substitutions.tsv \
-  --outdir results/09_structure_comparison/surface \
+  --classifications results/12_structure_comparison/features/protein_classifications.tsv \
+  --substitutions results/12_structure_comparison/substitutions.tsv \
+  --outdir results/12_structure_comparison/surface \
   --rsa-surface-cutoff 0.25
 ```
 
@@ -147,9 +147,9 @@ curated_sites:
 ```bash
 transfer_curated_sites.py \
   --rules conf/functional_feature_rules.yaml \
-  --alignments-dir results/03_orthofinder/.../MultipleSequenceAlignments \
-  --selected-ogs results/05_selected_orthogroups/selected_orthogroups.tsv \
-  --out-tsv results/09_structure_comparison/features/transferred_sites.tsv
+  --alignments-dir results/05_orthofinder/.../MultipleSequenceAlignments \
+  --selected-ogs results/06_selected_orthogroups/selected_orthogroups.tsv \
+  --out-tsv results/12_structure_comparison/features/transferred_sites.tsv
 ```
 
 Logic per curated residue:
@@ -211,7 +211,7 @@ DeepTMHMM + **MSA-transferred pore sites** + AF monomer.
 | `bin/prepare_multimer_inputs.py` | Cross-partner multimer FASTAs |
 | `workflows/map_structure_features.nf` | Orchestrates the above |
 
-Outputs under `results/09_structure_comparison/{features,surface,multimer_interfaces}/`.
+Outputs under `results/12_structure_comparison/{features,surface,multimer_interfaces}/`.
 
 ---
 

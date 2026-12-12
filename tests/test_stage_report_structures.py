@@ -89,7 +89,7 @@ class ComparisonPageTest(unittest.TestCase):
             root = Path(tmp)
             summary = root / "structure_comparison_summary.tsv"
             summary.write_text("Orthogroup\n")
-            curated = root / "11_curated"
+            curated = root / "15_curated"
             cs.publish_curated_comparison(
                 curated,
                 [

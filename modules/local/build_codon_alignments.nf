@@ -1,6 +1,6 @@
 process BUILD_CODON_ALIGNMENTS {
     label 'process_medium'
-    publishDir "${params.outdir}/05b_codon_alignments", mode: 'copy'
+    publishDir "${params.outdir}/07_codon_alignments", mode: 'copy'
 
     input:
     path og_list
