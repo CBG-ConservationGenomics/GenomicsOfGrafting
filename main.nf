@@ -76,12 +76,14 @@ def loadSpecies(String yamlPath) {
     def text = new File(yamlPath).text
     def species = []
     def current = null
-    text.split('\n').each { line ->
+    def idLines = [:]
+    text.split('\n').eachWithIndex { line, i ->
         def t = line.replaceAll(/#.*/, '').stripIndent().trim()
         if (t.startsWith('- id:')) {
             if (current) species << current
             current = [:]
             current.id = t.replaceFirst(/^- id:\s*/, '').replaceAll(/^["']|["']$/, '')
+            idLines.get(current.id, []) << (i + 1)
         } else if (current != null && t.contains(':')) {
             def parts = t.split(':', 2)
             def key = parts[0].trim()
@@ -94,6 +96,12 @@ def loadSpecies(String yamlPath) {
         }
     }
     if (current) species << current
+    // Every published file is named by species id, so a repeated id would overwrite another species.
+    def repeated = idLines.findAll { id, lines -> lines.size() > 1 }
+    if (repeated) {
+        def detail = repeated.collect { id, lines -> "${id} (lines ${lines.join(', ')})" }.join('; ')
+        error "Species ids must be unique in ${yamlPath}: ${detail}. Give each species its own id."
+    }
     return species
 }
 

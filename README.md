@@ -147,8 +147,7 @@ Secondary entrypoints:
 | `workflows/graft_phenotype.nf` | Evolutionary patterns only (after OrthoFinder exists) |
 | `workflows/alphafold.nf` | GPU folding |
 | `workflows/compare_structures.nf` | Post-AF structure comparison |
-| `workflows/expression.nf` | Graft-junction RNA-seq: download, Read QC, Salmon, heatmaps, Spearman, WGCNA, time courses, promoters (after the crosswalk exists) |
-| `workflows/expression.nf` | Public graft-junction RNA-seq: study plan, FastQC/MultiQC, Salmon, heatmap, Spearman network, WGCNA, promoters |
+| `workflows/expression.nf` | Public graft-junction RNA-seq (after the crosswalk exists): study plan, download, FastQC/MultiQC, Salmon, heatmaps, Spearman, WGCNA, time courses, promoters |
 
 Expression reads the characterized genes from `gene_id_crosswalk.tsv` and the public junction datasets in `data/graft_junction_rnaseq.tsv`. `--download_reads true` fetches the SRA FASTQs and runs FastQC and MultiQC. `--quantify true` estimates counts with Salmon. The heatmap, Spearman network, Read QC page, and WGCNA page are copied to `15_curated/`. See [`docs/expression.md`](docs/expression.md).
 
@@ -173,7 +172,7 @@ IDs are renamed to:
 Sly|Solanum_lycopersicum|Solyc01g000570.3.1
 ```
 
-so OrthoFinder and downstream tools keep species identity in the sequence header. Original IDs are retained in `*.id_map.tsv`.
+so OrthoFinder and downstream tools keep species identity in the sequence header. Original IDs are retained in `*.id_map.tsv`. Every published file is named by that id (`Ath.proteins.faa`, `Ath.gff3`), so each id in `conf/species.yaml` and `conf/local_genomes.yaml` must be unique. A repeated id stops the run at startup and names the lines.
 
 To read files that are already on the server, copy `conf/local_genomes.example.yaml` to `conf/local_genomes.yaml` and list each species id with its protein, CDS, and optional GFF path. The pipeline uses that file when it is present. It is not committed. A species in the file is staged from those paths. A species that is not listed is still downloaded from `conf/species.yaml`. An id that is not already in `conf/species.yaml` needs `genus` and `species` in the local file. If that species is already in the output directory, pass `--reuse_downloads false` once so the local files replace the earlier copy. Protein QC, BUSCO, and OrthoFinder run again with that download.
 
