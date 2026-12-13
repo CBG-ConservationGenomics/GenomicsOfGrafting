@@ -73,7 +73,7 @@ Produce:
 ## Architecture overview
 
 ```text
-┌──────────────────────────────── main.nf (CPU / HPC) ─────────────────────────────────┐
+┌───────────────────────────────── main.nf (CPU / HPC) ──────────────────────────────────┐
 │                                                                                        │
 │  species.yaml ──► DOWNLOAD (protein + CDS + GFF + chromosome FASTA)                    │
 │                      │                                                                 │
@@ -105,8 +105,39 @@ Produce:
                     ▼                                      ▼
      workflows/alphafold.nf (GPU)           workflows/compare_structures.nf (CPU)
      ColabFold (high fold_rank first)       RMSD, substitutions, superimposed PDBs
-```
 
+   06_selected_orthogroups/gene_id_crosswalk.tsv + 01_raw_proteomes (CDS, GFF3, genome)
+                                      │
+                                      ▼
+┌───────────────────────── workflows/expression.nf (CPU / HPC) ──────────────────────────┐
+│                                                                                        │
+│  graft_junction_rnaseq.tsv ──► study plan (ready / no_candidate / no_genome)           │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│               optional SRA/ENA download ──► FastQC + MultiQC (Read QC)                 │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│        quant plan: species per run (scion / rootstock, ENA organism)                   │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│        Salmon index per species set: CDS of each partner + genome decoys,              │
+│        transcripts named species|transcript|gene from the GFF3                         │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│        Salmon quant ──► counts by locus (heterograft: one column per species)          │
+│                                      │                                                 │
+│                    ┌─────────────────┼─────────────────┬────────────────┐              │
+│                    ▼                 ▼                 ▼                ▼              │
+│                Heatmaps       Spearman / WGCNA    Time courses    DE (after            │
+│                                                                 control_class)         │
+│                                      │                                                 │
+│        promoter motifs (genome + GFF3) ──► expression_summary.tsv                      │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│        15_curated/  expression, Read QC, Spearman, WGCNA, time courses,                │
+│                     and expression columns on candidates.html                          │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
 
 Secondary entrypoints:
 
@@ -116,6 +147,7 @@ Secondary entrypoints:
 | `workflows/graft_phenotype.nf` | Evolutionary patterns only (after OrthoFinder exists) |
 | `workflows/alphafold.nf` | GPU folding |
 | `workflows/compare_structures.nf` | Post-AF structure comparison |
+| `workflows/expression.nf` | Graft-junction RNA-seq: download, Read QC, Salmon, heatmaps, Spearman, WGCNA, time courses, promoters (after the crosswalk exists) |
 | `workflows/expression.nf` | Public graft-junction RNA-seq: study plan, FastQC/MultiQC, Salmon, heatmap, Spearman network, WGCNA, promoters |
 
 Expression reads the characterized genes from `gene_id_crosswalk.tsv` and the public junction datasets in `data/graft_junction_rnaseq.tsv`. `--download_reads true` fetches the SRA FASTQs and runs FastQC and MultiQC. `--quantify true` estimates counts with Salmon. The heatmap, Spearman network, Read QC page, and WGCNA page are copied to `15_curated/`. See [`docs/expression.md`](docs/expression.md).
