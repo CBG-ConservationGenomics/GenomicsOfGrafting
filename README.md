@@ -36,7 +36,7 @@ Produce:
 | **Engine** | Nextflow DSL2 (`main.nf`), conda env, `hpc` / `slurm` / `gpu` profiles |
 | **Species config** | `conf/species.yaml` — Sly, Nbe, Ath, and Cpe, plus ten wider-test NCBI assemblies. `conf/local_genomes.yaml` maps ids to files already on the server |
 | **Download** | NCBI Datasets or URL/local; proteins, CDS, GFF, and chromosome FASTA; auto-decompress gzip; reject HTML/empty files |
-| **Protein QC** | Longest isoform; haplotig filters; rename to `Sly\|Genus_species\|origID` + id map |
+| **Protein QC** | One protein per gene (the longest), with the gene taken from the GFF3; haplotig filters; rename to `Sly\|Genus_species\|origID` + id map |
 | **CDS QC** | Match retained proteins; trim transcript ORFs to protein sequence |
 | **BUSCO gate** | Protein mode (`embryophyta_odb10`); exclude species below Complete % threshold (default 90%) |
 | **OrthoFinder** | MSA mode; emits OGs, alignments, species tree, gene trees |
@@ -48,7 +48,7 @@ Produce:
 | **Report tables** | Polished family table + wide %ID-by-species |
 | **Evolutionary patterns** | Graft outcomes plus selection, convergence, ancestral reconstruction, divergence, and candidate ranking |
 | **AlphaFold** | Last CPU step: handoff limited to prioritized families; separate GPU ColabFold workflow; CPU structure comparison |
-| **Expression** | Separate workflow. Study plan for public graft-junction RNA-seq, optional SRA download with FastQC/MultiQC, Salmon counts, one heatmap and one Spearman neighborhood per experiment, and WGCNA when a study has at least 15 samples. Promoter motifs use the chromosome FASTA. Pages are copied into the curated report |
+| **Expression** | Separate workflow. Study plan for public graft-junction RNA-seq, optional SRA download with FastQC/MultiQC, Salmon counts from one decoy-aware index per species set (a heterograft is split into one column per species, and gene names come from the GFF3), one heatmap and one Spearman neighborhood per experiment, and WGCNA when a study has at least 15 samples. Promoter motifs use the chromosome FASTA. Pages are copied into the curated report |
 
 ### Run / debug notes so far (HPC)
 
@@ -199,15 +199,16 @@ Input file (`data/genes_of_interest.txt` or your list). Each line is the functio
 ```text
 WOX4	Solanum lycopersicum
 AT1G46480	Arabidopsis thaliana
+IAA12 (AT1G04550)	Arabidopsis thaliana
 XP_023545678.1	Cucurbita pepo
 ```
 
 | Column | Meaning |
 |--------|---------|
-| 1 | Gene symbol (`WOX4`) or locus ID (`Solyc04g078650`, `AT1G46480`) |
+| 1 | Gene symbol (`WOX4`), locus ID (`Solyc04g078650`, `AT1G46480`), or a symbol with its locus in parentheses (`IAA12 (AT1G04550)`). The locus in parentheses is used as written, and the symbol becomes the display name |
 | 2 | Genus and species (`Solanum lycopersicum`). A short id such as `Sly` is also accepted. A gene symbol after the species is ignored |
 
-A locus id can stand alone. `At1g46480` is Arabidopsis, `Solyc04g078650` is tomato, a `Niben` id is *N. benthamiana*, and a locus that starts with `Cp` is *C. pepo*. `data/genes_of_interest.txt` is the file the pipeline reads. `data/genes_of_interest_11-09-2026.tsv` is a dated copy with a species on every line.
+A locus id can stand alone. `At1g46480` is Arabidopsis, `Solyc04g078650` is tomato, a `Niben` id is *N. benthamiana*, and a locus that starts with `Cp` is *C. pepo*. `data/genes_of_interest.txt` is the file the pipeline reads. `data/genes_of_interest_11-09-2026.tsv` is a dated copy with a species on every line. `data/genes_of_interest_12-12-2026.txt` is the 65 Arabidopsis genes from `data/candidate_genes_12-12-2026.csv`, as `SYMBOL (AGI)<TAB>Arabidopsis thaliana`; pass it with `--genes_of_interest`.
 
 Symbols and locus IDs are normalized before they are compared with the annotation. `Solyc04g078650` matches the protein `Solyc04g078650.4.1`. A dotted BAC gene name such as `F8D20.60` stays whole, so the clone name is not shared by every gene on that BAC. An AGI id such as `AT4G35550` stays on the gene whose `locus_tag` is that id. A species prefix is removed (`SlWOX4` is searched as `WOX4`, and `GH9B3` matches the synonym `ATGH9B3`). A symbol matches a GFF gene symbol when the annotation has one. It also matches a functional description that uses the expanded family name and the same number: ITAG stores tomato WOX4 as “wuschel related homobox 4”, with no `WOX4` token. A `-like` name is not matched to a different number (`WRKY70-like` does not become WRKY80). The protein that matched is stored as `reference_member` and is the reference for % identity, the family table, and AlphaFold pairs. How each name resolved is written to `gene_id_crosswalk.tsv`. If several literature genes fall in one orthogroup, the first one in this file is the reference. A characterized gene that OrthoFinder left unassigned is still selected, under an `UNASSIGNED_` id, so annotation can run on that protein.
 
@@ -399,7 +400,7 @@ nextflow run workflows/expression.nf -profile hpc,conda \
   --outdir test_out8
 ```
 
-`14_expression/study_plan.tsv` marks each catalog row `ready`, `no_candidate`, `no_genome`, or `deferred`. To download one ready study and quantify it with Salmon, add the reads and the CDS for that species. The first Salmon run builds a conda environment from `conf/expression.yml`.
+`14_expression/study_plan.tsv` marks each catalog row `ready`, `no_candidate`, `no_genome`, or `deferred`. To download one ready study and quantify it with Salmon, add `--download_reads true` and `--quantify true`. Each species' CDS and chromosome FASTA are read from `01_raw_proteomes/`. `--quant_species` names the species for a run whose sample sheet and ENA record do not. The first Salmon run builds a conda environment from `conf/expression.yml`.
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda -resume \
@@ -408,7 +409,6 @@ nextflow run workflows/expression.nf -profile hpc,conda -resume \
   --download_reads true \
   --expression_studies melnyk2018 \
   --quantify true \
-  --transcripts test_out8/01_raw_proteomes/Ath.cds.fna \
   --quant_species Ath \
   --outdir test_out8
 ```
@@ -470,6 +470,8 @@ Database paths and any of the options above can be set in `conf/server.config.ex
 
 ## Main outputs
 
+Folders are numbered in the order the analyses run, and `15_curated/` is written last. An output directory from before this numbering (`02b_busco`, `11_curated`, …) uses the old names, which the reuse checks do not find, so start a new `--outdir`. To keep downloaded RNA-seq reads, copy the old `12_expression/reads` to `14_expression/reads` in the new directory first.
+
 | Path | Contents |
 |------|----------|
 | `01_raw_proteomes/` | Downloaded proteins, CDS, GFF, chromosome FASTA (`*.genome.fna`), and `*.provenance.tsv` |
@@ -514,9 +516,12 @@ GraftingGeneFamilies/
 │   ├── expression.nf                # Public graft-junction expression
 │   └── graft_phenotype.nf           # Standalone evolutionary patterns
 ├── bin/                             # Python helpers (on PATH in Nextflow)
+├── lib/ReuseHolder.groovy           # Holds the reuse plan main.nf reads at start
 ├── data/
 │   ├── genes_of_interest.txt        # Gene list the pipeline reads
 │   ├── genes_of_interest_11-09-2026.tsv
+│   ├── genes_of_interest_12-12-2026.txt   # 65 Arabidopsis genes, symbol (AGI)
+│   ├── candidate_genes_12-12-2026.csv     # AGI,symbol source for that list
 │   ├── candidate_cds.example.fna    # WOX13, GH9B3, VND7, and PAT1
 │   ├── grafting_candidates.txt      # Your GOI list on the server
 │   ├── graft_outcomes.example.tsv

@@ -1,6 +1,6 @@
 # Pipeline status
 
-Status note for the grafting gene-family analysis, 11 December 2026. This replaces the 7 December PDF. Commands and file layouts are in `README.md`. Expression details are in `expression.md`. Evolutionary-pattern details are in `graft_phenotype.md`.
+Status note for the grafting gene-family analysis, 12 December 2026. This replaces the 7 December PDF. Commands and file layouts are in `README.md`. Expression details are in `expression.md`. Evolutionary-pattern details are in `graft_phenotype.md`.
 
 The scientific question is which gene families carry sequence, structural, or expression differences that track graft compatibility. Compatibility is a property of an ordered scion-on-rootstock pair. A species is not labeled compatible or incompatible on its own, and a reciprocal graft is a different pair.
 
@@ -10,7 +10,7 @@ Fourteen species are in `conf/species.yaml`. The four focal species are tomato (
 
 `main.nf` is the CPU workflow. It is run on curie with the hpc and conda profiles. A repeated run reuses a step whose published files still match the gene list, the species list, and the graft table. Deleting `05_orthofinder` also refreshes selection, identity, the family tables, the ranking, the handoff, and the curated report. The loaded server config sets the eggNOG, InterProScan, and SignalP paths, OrthoFinder threads, evolutionary patterns, and HyPhy. It also sets `graft_matrix` to `data/graft_outcomes.example.tsv`. The dated outcomes table is `data/graft_outcomes_11-09-2026.tsv`. Pass that path with `--graft_matrix` when the run should use it. The example table has three rows. The partial Mantel test needs four pairs, so that example leaves `partial_mantel_p` blank. Switching to the dated table in the same output directory calculates the ranking again.
 
-The download publishes proteins, CDS, GFF, and chromosome FASTA (`*.genome.fna`). Annotation and codon alignments sit beside orthogroup selection. The HTML report under `15_curated/` has families, genomes, protein alignments, codon alignments, structures, comparisons, and candidates.
+Output folders are numbered in run order, from `01_raw_proteomes` to `15_curated`. The download publishes proteins, CDS, GFF, and chromosome FASTA (`*.genome.fna`). Protein QC keeps one protein per gene, the longest, with the gene taken from the GFF3, so OrthoFinder and every later step see one sequence per locus. Annotation and codon alignments sit beside orthogroup selection. The HTML report under `15_curated/` has families, genomes, protein alignments, codon alignments, structures, comparisons, and candidates.
 
 Evolutionary patterns run before the AlphaFold handoff when they are switched on. A name matches a configured species only when the binomial is exact. Ancestral reconstruction records a phenotype-shift substitution on an internal branch. The branch that ends at a single species is not written, so a scion that is a tip does not raise the ASR count. HyPhy supports a claim of functional change. It does not by itself show a grafting link. `graft_candidate_ranking.tsv` is a rubric. It is not one opaque score.
 
@@ -26,7 +26,7 @@ Folding is a separate GPU workflow. Structure comparison on CPU reports RMSD, am
 | Download | Optional. Follows a GEO series to its BioProject and fetches FASTQ from ENA. A URL is tried as https, then http, then ftp, and a partial file is continued. miRNA, ChIP, and whole-genome libraries are skipped. NGDC accessions are recorded and not fetched |
 | Read QC | FastQC and MultiQC on the downloaded FASTQs. The navigation label is Read QC. Salmon mapping rate is included when quantification ran |
 | Sample sheet | The generated manifest leaves control class, side, time, scion, and rootstock blank until someone sets the class. Scion and rootstock also choose the Salmon index |
-| Salmon | Optional. One decoy-aware index per species set; a heterograft uses both partners' transcripts and becomes one count column per species. Sums `NumReads` by locus. TPM is not the input to the count model |
+| Salmon | Optional. One decoy-aware index per species set; a heterograft uses both partners' transcripts and becomes one count column per species. Transcript and candidate gene names both come from the GFF3, so counts and characterized genes share one locus id. Sums `NumReads` by locus. TPM is not the input to the count model |
 | Heatmap | One panel per experiment. Color is log2(CPM + 1), scaled inside that panel. A dot is a locus missing from the count matrix |
 | Differential expression | Runs only after control class is filled. Each contrast the sheet can support is tested on its own. The test is a Welch screen of the characterized loci, not a DESeq2 or edgeR model |
 | Spearman | Correlation neighborhood of each characterized gene. An edge is kept at absolute correlation of at least 0.7 with at least 6 samples. A neighborhood is a connected component of that graph. It is not a WGCNA module. The navigation label is Spearman |

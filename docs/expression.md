@@ -68,7 +68,6 @@ nextflow run workflows/expression.nf -profile hpc,conda \
   --download_reads true \
   --expression_studies melnyk2018 \
   --quantify true \
-  --transcripts test_out8/01_raw_proteomes/Ath.cds.fna \
   --quant_species Ath \
   --outdir test_out8
 ```
@@ -82,7 +81,6 @@ nextflow run workflows/expression.nf -profile hpc,conda -resume \
   --download_reads true \
   --expression_studies melnyk2018 \
   --quantify true \
-  --transcripts test_out8/01_raw_proteomes/Ath.cds.fna \
   --quant_species Ath \
   --sample_manifest test_out8/14_expression/sample_manifest.tsv \
   --outdir test_out8
