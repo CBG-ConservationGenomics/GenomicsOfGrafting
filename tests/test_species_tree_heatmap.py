@@ -189,7 +189,8 @@ class SpeciesTreeHeatmapTest(unittest.TestCase):
         )
         self.assertIn("OrthoFinder species tree", html)
         self.assertIn("species-phylogeny", html)
-        self.assertIn(">Nbe<", html)
+        self.assertIn('<tspan class="binomial">Nicotiana benthamiana</tspan> (Nbe)', html)
+        self.assertIn("substitutions per site</text>", html)
         self.assertIn("col-tree", html)
         self.assertIn("alignTrees", html)
 

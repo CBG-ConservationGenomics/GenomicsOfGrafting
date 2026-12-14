@@ -77,6 +77,7 @@ process CURATE_RESULTS {
 
     echo "${geneNote}" >&2
 
+    # The species tree is labeled Genus species (id), with a scale bar in substitutions per site.
     curate_results.py \\
         --families ${families} \\
         --wide-identity ${wide} \\

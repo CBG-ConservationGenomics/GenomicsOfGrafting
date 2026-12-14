@@ -7,6 +7,7 @@ import argparse
 import csv
 import html as html_lib
 import json
+import math
 import re
 import shutil
 import sys
@@ -1166,6 +1167,9 @@ HTML = r"""<!DOCTYPE html>
   .species-phylogeny { display: block; margin: 0.35rem 1rem 0.15rem; }
   .species-phylogeny line { stroke: #1b4332; stroke-width: 1.6; fill: none; }
   .species-phylogeny text { font-size: 12px; fill: #1c1915; font-family: "Avenir Next", "Segoe UI", sans-serif; }
+  .species-phylogeny .binomial { font-style: italic; }
+  .species-phylogeny line.scale { stroke-width: 1.2; }
+  .species-phylogeny .scale-label { font-size: 11px; fill: #5c554b; }
   .tree-missing { margin: 0.7rem 1rem 0.2rem; color: var(--rust); font-size: 0.92rem; }
   svg.heat-tree text {
     fill: var(--muted);
@@ -1922,7 +1926,7 @@ document.getElementById("stats").innerHTML = cards.map(([label, value, tip]) =>
 const bits = [`Report date ${esc(DATA.generated)}.`];
 bits.push("Genes mined are the literature genes placed in an orthogroup. Species in the run are the proteomes included in this job. Proteomes downloaded counts remote NCBI or URL fetches, not a local file. Run time is from job start until this report.");
 bits.push("Name is the gene symbol of the characterized gene. Each species column is the closest protein from that species to the characterized protein. Paralogs in the characterized species are left blank and are omitted from the heatmap. Best %ID is the closest protein from another species. Features counts InterPro domains, a signal peptide, and transmembrane helices. Darker green is higher identity.");
-if (DATA.species_tree) bits.push("The OrthoFinder species tree is drawn at the top of the table. Branch lengths are the species-tree distances.");
+if (DATA.species_tree) bits.push("The OrthoFinder species tree is drawn at the top of the table. Branch lengths are substitutions per site, from the concatenated alignment of single-copy orthologs; the scale bar under the tree shows that unit.");
 else if (DATA.species_tree_status) bits.push("Species tree was not drawn. " + DATA.species_tree_status);
 bits.push("Open a family to see its identity heatmap. When OrthoFinder wrote a gene tree for that family, the heatmap follows the gene tree and the tree is drawn beside the matrix.");
 if (DATA.has_ranking) bits.push("Priority adds ASR substitutions on phenotype-shift branches, divergence beyond species relatedness, HyPhy hits, and convergence.");
@@ -1960,14 +1964,51 @@ draw();
 """
 
 
-def species_tree_svg(tree: dict) -> str:
+def species_binomials(provenance: list[dict], matrices: dict | None = None) -> dict[str, str]:
+    """Genus and species for each species id, from the download record or the renamed protein ids."""
+    names: dict[str, str] = {}
+    for row in provenance:
+        sid = (row.get("species_id") or "").strip()
+        taxon = (row.get("configured_taxon") or row.get("remote_organism") or "").replace("_", " ").split()
+        if sid and len(taxon) >= 2 and sid not in names:
+            names[sid] = f"{taxon[0]} {taxon[1]}"
+    for matrix in (matrices or {}).values():
+        for sid, seq_id in zip(matrix.get("species") or [], matrix.get("full") or []):
+            parts = (seq_id or "").split("|")
+            if sid and sid not in names and len(parts) >= 3 and "_" in parts[1]:
+                names[sid] = parts[1].replace("_", " ")
+    return names
+
+
+def nice_distance(span: float) -> float | None:
+    if not span > 0:
+        return None
+    raw = span / 4
+    power = 10 ** math.floor(math.log10(raw))
+    frac = raw / power
+    nice = 1 if frac < 1.5 else 2 if frac < 3.5 else 5 if frac < 7.5 else 10
+    return nice * power
+
+
+def format_distance(step: float) -> str:
+    if step >= 0.1:
+        return f"{round(step, 3):g}"
+    if step >= 0.01:
+        return f"{step:.2f}"
+    if step >= 0.001:
+        return f"{step:.3f}"
+    return f"{step:.0e}"
+
+
+def species_tree_svg(tree: dict, names: dict[str, str] | None = None) -> str:
     """Static phylogeny, so the tree is in the page even before JavaScript runs."""
+    names = names or {}
     root = tree["root"]
     order = tree["order"]
     y_of = {sid: index for index, sid in enumerate(order)}
     row_h = 22
     pad = 10
-    depth_w = 150
+    depth_w = 220
 
     def walk_span(node: dict, equal: bool) -> float:
         kids = node.get("children") or []
@@ -1997,10 +2038,14 @@ def species_tree_svg(tree: dict) -> str:
     place(root, 0)
     max_x = max((pos[0] for pos in placed.values()), default=1) or 1
     scale = depth_w / max_x
-    height = pad * 2 + max(len(order), 1) * row_h
-    width = 16 + depth_w + 72
+    tips_h = pad * 2 + max(len(order), 1) * row_h
+    step = None if equal else nice_distance(max_x)
+    height = tips_h + (34 if step else 0)
+    longest = max((len(names.get(sid, "")) + len(sid) + 3 for sid in order), default=8)
+    width = 16 + depth_w + 16 + int(longest * 7.2)
+    title = "OrthoFinder species tree" + ("" if equal else ", branch lengths in substitutions per site")
     parts = [
-        f'<svg class="species-phylogeny" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="OrthoFinder species tree">'
+        f'<svg class="species-phylogeny" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="{title}">'
     ]
 
     def draw(node: dict) -> None:
@@ -2017,10 +2062,24 @@ def species_tree_svg(tree: dict) -> str:
             ys = [placed[id(child)][1] for child in kids]
             parts.append(f'<line x1="{sx:.1f}" y1="{min(ys):.1f}" x2="{sx:.1f}" y2="{max(ys):.1f}"/>')
         if not kids and node.get("name"):
-            label = html_lib.escape(str(node["name"]))
+            sid = str(node["name"])
+            binomial = names.get(sid)
+            if binomial:
+                label = f'<tspan class="binomial">{html_lib.escape(binomial)}</tspan> ({html_lib.escape(sid)})'
+            else:
+                label = html_lib.escape(sid)
             parts.append(f'<text x="{sx + 8:.1f}" y="{y + 4:.1f}">{label}</text>')
 
     draw(root)
+    if step:
+        bar = step * scale
+        y = tips_h + 10
+        parts.append(f'<line class="scale" x1="16" y1="{y}" x2="{16 + bar:.1f}" y2="{y}"/>')
+        parts.append(f'<line class="scale" x1="16" y1="{y - 4}" x2="16" y2="{y + 4}"/>')
+        parts.append(f'<line class="scale" x1="{16 + bar:.1f}" y1="{y - 4}" x2="{16 + bar:.1f}" y2="{y + 4}"/>')
+        parts.append(
+            f'<text class="scale-label" x="16" y="{y + 18}">{format_distance(step)} substitutions per site</text>'
+        )
     parts.append("</svg>")
     return "".join(parts)
 
@@ -2118,7 +2177,7 @@ def main() -> None:
         }
     html = HTML.replace("__PAYLOAD__", json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c"))
     if species_tree:
-        banner = species_tree_svg(species_tree)
+        banner = species_tree_svg(species_tree, species_binomials(provenance, matrices))
     else:
         reason = tree_notes[0] if tree_notes else "No species tree file was passed."
         banner = f'<p class="tree-missing">Species tree was not drawn. {html_lib.escape(reason)}</p>'

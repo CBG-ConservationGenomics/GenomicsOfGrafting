@@ -49,10 +49,11 @@ def render(iframe: str) -> str:
     return page(
         "Read QC",
         "Read QC",
-        "FastQC on the downloaded reads, and Salmon when those reads were quantified. MultiQC draws the sample table.",
+        "FastQC on the downloaded reads, and STAR and featureCounts when those reads were quantified. MultiQC draws the sample table.",
         "qc",
         body,
-        "Mapping rate is Salmon's percent mapped against the transcriptome used for that run.",
+        "Mapping rate is STAR's percent of uniquely mapped reads against the genome of each partner. "
+        "Assigned reads are the uniquely mapped reads featureCounts placed on a gene.",
     )
 
 

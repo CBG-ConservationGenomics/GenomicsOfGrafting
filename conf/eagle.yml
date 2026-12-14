@@ -1,0 +1,17 @@
+name: grafting-eagle
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - python=3.11
+  # EAGLE-RC (github.com/tony-kuo/eagle) is not packaged on bioconda. This
+  # environment holds the compiler and htslib it is built against, and the
+  # built eagle-rc runs in the same environment.
+  - htslib>=1.17
+  - c-compiler
+  - zlib
+  - xz
+  - bzip2
+  - libcurl
+  - curl

@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
+import expression_align  # noqa: E402
 import expression_common as common  # noqa: E402
 import expression_de  # noqa: E402
 import expression_fastq  # noqa: E402
@@ -27,11 +28,11 @@ import expression_quant  # noqa: E402
 import expression_plan  # noqa: E402
 import expression_promoters  # noqa: E402
 import expression_runs  # noqa: E402
-import expression_salmon  # noqa: E402
 import expression_summary  # noqa: E402
 import expression_targets  # noqa: E402
 import expression_timecourse  # noqa: E402
 import expression_wgcna  # noqa: E402
+from gff_genes import gene_maps  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -488,31 +489,38 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(samples[0]["sampled_side"], "both")
 
 
-class QuantAggregateTest(unittest.TestCase):
-    def test_transcripts_of_one_locus_are_summed_as_counts(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            first = Path(tmp) / "SRR1_quant"
-            second = Path(tmp) / "SRR2_quant"
-            first.mkdir()
-            second.mkdir()
-            header = "Name\tLength\tEffectiveLength\tTPM\tNumReads\n"
-            (first / "quant.sf").write_text(header + "AT1G01010.1\t100\t80\t10\t4\nAT1G01010.2\t100\t80\t5\t6\n")
-            (second / "quant.sf").write_text(header + "AT1G01010.1\t100\t80\t1\t1.5\n")
-            genes, columns, matrix, _qc = expression_quant.aggregate([first, second])
-        self.assertEqual(genes, ["AT1G01010"])
-        self.assertEqual([column for column, _run, _species in columns], ["SRR1", "SRR2"])
-        self.assertEqual(matrix, [[10.0, 1.5]])
+FC_HEADER = "# Program:featureCounts v2.0.6\nGeneid\tChr\tStart\tEnd\tStrand\tLength\tsample.bam\n"
 
-    def test_a_heterograft_run_becomes_one_column_per_species(self) -> None:
+
+class QuantAggregateTest(unittest.TestCase):
+    def test_gene_versions_of_one_locus_are_summed_as_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            graft = Path(tmp) / "SRR9_quant"
-            graft.mkdir()
-            header = "Name\tLength\tEffectiveLength\tTPM\tNumReads\n"
-            (graft / "quant.sf").write_text(
-                header
-                + "Ath|NP_1.1|AT1G01010\t100\t80\t10\t4\n"
-                + "Ath|NP_2.1|AT1G01010\t100\t80\t5\t6\n"
-                + "Sly|Solyc04g078650.4.1|SOLYC04G078650\t100\t80\t5\t30\n"
+            first = Path(tmp) / "SRR1__Sly.counts.txt"
+            second = Path(tmp) / "SRR2__Sly.counts.txt"
+            first.write_text(FC_HEADER + "Solyc04g078650.4\tSL4.0ch04\t1\t900\t+\t900\t4\nSolyc04g078650.3\tSL4.0ch04\t1\t900\t+\t900\t6\n")
+            second.write_text(FC_HEADER + "Solyc04g078650.4\tSL4.0ch04\t1\t900\t+\t900\t1\n")
+            genes, columns, matrix, _files = expression_quant.aggregate([first, second])
+        self.assertEqual(genes, ["SOLYC04G078650"])
+        self.assertEqual([column for column, _run, _species in columns], ["SRR1", "SRR2"])
+        self.assertEqual(matrix, [[10.0, 1.0]])
+
+    def test_a_heterograft_run_becomes_one_column_per_partner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ath = root / "SRR9__Ath.counts.txt"
+            sly = root / "SRR9__Sly.counts.txt"
+            ath.write_text(FC_HEADER + "AT1G01010\tNC_003070.9\t1\t900\t+\t900\t10\n")
+            sly.write_text(FC_HEADER + "Solyc04g078650.4\tSL4.0ch04\t1\t900\t+\t900\t30\n")
+            (root / "SRR9__Ath.counts.txt.summary").write_text("Status\tsample.bam\nAssigned\t10\nUnassigned_NoFeatures\t2\n")
+            (root / "SRR9__Sly.counts.txt.summary").write_text("Status\tsample.bam\nAssigned\t30\n")
+            log = root / "SRR9__Ath.Log.final.out"
+            log.write_text("                          Number of input reads |\t100\n                   Uniquely mapped reads % |\t40.00%\n")
+            partners = root / "SRR9.partners.tsv"
+            common.write_tsv(
+                partners,
+                [{"run_accession": "SRR9", "species_ids": "Ath;Sly", "reads_by_species": "Ath=12;Sly=33",
+                  "ambiguous_reads": "5", "classified_reads": "50", "ambiguous_fraction": "0.1000"}],
+                expression_align.PARTNER_FIELDS,
             )
             manifest = [
                 {
@@ -524,17 +532,23 @@ class QuantAggregateTest(unittest.TestCase):
                     "rootstock": "Solanum lycopersicum",
                 }
             ]
-            genes, columns, matrix, qc = expression_quant.aggregate([graft], {"SRR9": ["Ath", "Sly"]})
+            planned = {"SRR9": ["Ath", "Sly"]}
+            genes, columns, matrix, by_run = expression_quant.aggregate([sly, ath], planned)
+            qc = expression_quant.qc_rows(by_run, planned, [log], [partners])
             samples = expression_quant.sample_rows(manifest, columns, "")
         self.assertEqual(genes, ["AT1G01010", "SOLYC04G078650"])
         self.assertEqual(columns, [("SRR9_Ath", "SRR9", "Ath"), ("SRR9_Sly", "SRR9", "Sly")])
         self.assertEqual(matrix, [[10.0, 0.0], [0.0, 30.0]])
-        self.assertEqual(qc[0]["reads_by_species"], "Ath=10.0;Sly=30.0")
+        self.assertEqual(qc[0]["input_reads"], "100")
+        self.assertEqual(qc[0]["uniquely_mapped_by_species"], "Ath=40.00%;Sly=")
+        self.assertEqual(qc[0]["assigned_by_species"], "Ath=10;Sly=30")
+        self.assertEqual(qc[0]["reads_by_species"], "Ath=12;Sly=33")
+        self.assertEqual(qc[0]["ambiguous_fraction"], "0.1000")
         self.assertEqual([(row["sample"], row["species_id"]) for row in samples], [("SRR9_Ath", "Ath"), ("SRR9_Sly", "Sly")])
         self.assertEqual({row["condition"] for row in samples}, {"compatible_heterograft"})
 
 
-class SalmonPlanTest(unittest.TestCase):
+class AlignPlanTest(unittest.TestCase):
     SPECIES = [
         {"id": "Ath", "genus": "Arabidopsis", "species": "thaliana"},
         {"id": "Sly", "genus": "Solanum", "species": "lycopersicum"},
@@ -550,61 +564,41 @@ class SalmonPlanTest(unittest.TestCase):
             {"study_id": "s", "run_accession": "R5", "scientific_name": "plant metagenome"},
             {"study_id": "t", "run_accession": "R6"},
         ]
-        rows = expression_salmon.plan_runs(
+        rows = expression_align.plan_runs(
             manifest, self.SPECIES, [{"study_id": "t", "species_ids": "Ath"}], {"Ath", "Sly"}, ""
         )
         by_run = {row["run_accession"]: row for row in rows}
-        self.assertEqual(by_run["R1"]["index_key"], "Ath_Sly")
+        self.assertEqual(by_run["R1"]["species_ids"], "Ath;Sly")
         self.assertEqual(by_run["R1"]["species_source"], "scion and rootstock")
-        self.assertEqual(by_run["R2"]["index_key"], "Ath")
-        self.assertEqual(by_run["R3"]["index_key"], "Sly")
+        self.assertEqual(by_run["R2"]["species_ids"], "Ath")
+        self.assertEqual(by_run["R3"]["species_ids"], "Sly")
         self.assertEqual(by_run["R3"]["species_source"], "ENA organism")
-        self.assertEqual(by_run["R4"]["index_key"], "Ath")
-        self.assertIn("no transcripts for Nbe", by_run["R4"]["note"])
+        self.assertEqual(by_run["R4"]["species_ids"], "Ath")
+        self.assertIn("no genome and GFF3 for Nbe", by_run["R4"]["note"])
         self.assertEqual(by_run["R5"]["index_key"], "")
-        self.assertEqual(by_run["R6"]["index_key"], "Ath")
+        self.assertEqual(by_run["R6"]["species_ids"], "Ath")
         self.assertEqual(by_run["R6"]["species_source"], "study")
 
-    def test_gentrome_names_species_transcript_and_gene_and_lists_decoys(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            ath = root / "Ath.cds.fna"
-            ath.write_text(
-                ">lcl|NC_003070.9_cds_NP_171609.1_1 [gene=NAC001] [locus_tag=AT1G01010] [protein_id=NP_171609.1]\nATGAAA\n"
-            )
-            sly = root / "Sly.cds.fna"
-            sly.write_text(">Solyc04g078650.4.1 WOX4\nATGCCC\n")
-            genome = root / "Ath.genome.fna"
-            genome.write_text(">NC_003070.9 Arabidopsis chromosome 1\nACGTACGT\n")
-            out = root / "gentrome.fa"
-            decoys = root / "decoys.txt"
-            table = root / "map.tsv"
-            n_tx, n_decoys = expression_salmon.write_gentrome(
-                [("Ath", ath), ("Sly", sly)], [("Ath", genome)], out, decoys, table
-            )
-            headers = [line for line in out.read_text().splitlines() if line.startswith(">")]
-            decoy_names = decoys.read_text().split()
-        self.assertEqual((n_tx, n_decoys), (2, 1))
-        self.assertEqual(
-            headers,
-            [">Ath|NP_171609.1|AT1G01010", ">Sly|Solyc04g078650.4.1|SOLYC04G078650", ">Ath__NC_003070.9"],
-        )
-        self.assertEqual(decoy_names, ["Ath__NC_003070.9"])
-        self.assertEqual(expression_quant.split_name("Ath|NP_171609.1|AT1G01010"), ("Ath", "AT1G01010"))
-
-    def test_the_gff_names_the_gene_for_salmon_and_for_the_gene_list(self) -> None:
+    def test_exons_are_counted_by_the_gene_protein_qc_names(self) -> None:
         gff_text = (
             "NC_1\tRefSeq\tgene\t1\t900\t.\t+\t.\tID=gene-LOC101263421\n"
             "NC_1\tRefSeq\tmRNA\t1\t900\t.\t+\t.\tID=rna-XM_1.1;Parent=gene-LOC101263421\n"
+            "NC_1\tRefSeq\texon\t1\t300\t.\t+\t.\tID=exon-XM_1.1-1;Parent=rna-XM_1.1\n"
+            "NC_1\tRefSeq\texon\t500\t900\t.\t+\t.\tID=exon-XM_1.1-2;Parent=rna-XM_1.1\n"
             "NC_1\tRefSeq\tCDS\t1\t300\t.\t+\t0\tID=cds-XP_1.1;Parent=rna-XM_1.1;protein_id=XP_1.1\n"
+            "NC_003070.9\tRefSeq\texon\t3631\t3913\t.\t+\t.\tParent=rna-NM_1;gene=NAC001;locus_tag=AT1G01010\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
             gff = Path(tmp) / "Sly.gff3"
             gff.write_text(gff_text)
-            maps = expression_salmon.gene_maps([str(gff), str(Path(tmp) / "empty.tsv")])
-        self.assertEqual(set(maps), {"Sly"})
-        transcript, gene = expression_salmon.transcript_name("lcl|NC_1_cds_XP_1.1_7 [protein=WOX4]", maps["Sly"])
-        self.assertEqual((transcript, gene), ("XP_1.1", "LOC101263421"))
+            saf = Path(tmp) / "Sly.saf"
+            n_exons, n_genes = expression_align.write_saf(gff, saf)
+            rows = saf.read_text().splitlines()
+            maps = gene_maps([str(gff)])
+        self.assertEqual((n_exons, n_genes), (3, 2))
+        self.assertEqual(rows[0], "GeneID\tChr\tStart\tEnd\tStrand")
+        self.assertEqual(rows[1], "LOC101263421\tNC_1\t1\t300\t+")
+        self.assertEqual(rows[3], "AT1G01010\tNC_003070.9\t3631\t3913\t+")
         crosswalk = [
             {
                 "species_id": "Sly",
@@ -618,6 +612,40 @@ class SalmonPlanTest(unittest.TestCase):
         targets = expression_targets.build_targets(crosswalk, [], maps)
         self.assertEqual(targets[0]["locus_id"], "LOC101263421")
         self.assertEqual(targets[0]["protein_id"], "XP_1.1")
+
+    def test_star_index_sizes_follow_the_genome(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            genome = Path(tmp) / "small.fa"
+            genome.write_text(">a\n" + "ACGT" * 2500 + "\n>b\n" + "ACGT" * 2500 + "\n")
+            self.assertEqual(expression_align.star_params(genome), (6, 13))
+
+    def test_eagle_classes_become_partner_reads_and_an_ambiguous_fraction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = Path(tmp) / "SRR9.eagle.list"
+            listing.write_text(
+                "r1\tREF\tchrA\t1\t-1\t-9\t-50\t0\n"
+                "r2\tREF\tchrA\t5\t-1\t-9\t-50\t0\n"
+                "r3\tALT\tchrA\t9\t-9\t-1\t-50\t0\n"
+                "r4\tUNK\tchrA\t9\t-1\t-1\t-50\t0\n"
+            )
+            row = expression_align.count_partners(listing, "SRR9", "Sly", "Can")
+        self.assertEqual(row["reads_by_species"], "Sly=2;Can=1")
+        self.assertEqual(row["ambiguous_reads"], 1)
+        self.assertEqual(row["ambiguous_fraction"], "0.2500")
+
+    def test_unreadable_mates_leave_the_run_single_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "SRR6312354"
+            run.mkdir()
+            good = run / "SRR6312354_1.fastq"
+            bad = run / "SRR6312354_2.fastq"
+            good.write_text("@r1\nACGT\n+\nIIII\n")
+            bad.write_text("@r1\nACGT\n@oops\nIIII\n")
+            mode, first, second = expression_fastq.pick_reads(run)
+            self.assertEqual((mode, first, second), ("single", [good], []))
+            bad.write_text("@r1\nACGT\n+\nIIII\n")
+            mode, first, second = expression_fastq.pick_reads(run)
+            self.assertEqual((mode, first, second), ("paired", [good], [bad]))
 
 
 class SummaryTest(unittest.TestCase):

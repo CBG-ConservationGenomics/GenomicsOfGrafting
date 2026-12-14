@@ -34,7 +34,7 @@ nextflow run workflows/expression.nf -profile hpc,conda \
 
 ## Download the runs
 
-`--download_reads true` resolves each ready study to SRA run accessions and downloads the FASTQ files from ENA. A GEO series is followed to its BioProject. The same run listed under both a GSE and a PRJNA is downloaded once. miRNA, ChIP, and whole-genome libraries in a mixed project are left out. NGDC accessions (`CRA`, `PRJCA`, `OMIX`) are written to the manifest and not fetched. Each URL is tried as https, then http, then ftp, four times per scheme, and a partial gzip is continued with curl. A run whose FASTQs are already in `14_expression/reads` is copied from there and not downloaded again. Salmon leaves out a mate whose gzip does not read, whose records are not four-line FASTQ, or whose separator line does not start with `+`, and quantifies the remaining file as single-end.
+`--download_reads true` resolves each ready study to SRA run accessions and downloads the FASTQ files from ENA. A GEO series is followed to its BioProject. The same run listed under both a GSE and a PRJNA is downloaded once. miRNA, ChIP, and whole-genome libraries in a mixed project are left out. NGDC accessions (`CRA`, `PRJCA`, `OMIX`) are written to the manifest and not fetched. Each URL is tried as https, then http, then ftp, four times per scheme, and a partial gzip is continued with curl. A run whose FASTQs are already in `14_expression/reads` is copied from there and not downloaded again. STAR leaves out a mate whose gzip does not read, whose records are not four-line FASTQ, or whose separator line does not start with `+`, and aligns the remaining file as single-end.
 
 Limit the download to specific studies with `--expression_studies`. Without that option, every ready study is fetched.
 
@@ -53,13 +53,19 @@ The same step writes `14_expression/sample_manifest.generated.tsv`. Each FASTQ f
 
 ## Quantification
 
-`--quantify true` quantifies each downloaded run with Salmon. The count matrix is the sum of Salmon `NumReads` for transcripts of the same locus. TPM is not passed to the model. The first time this runs it creates a separate conda environment from `conf/expression.yml`. FastQC and MultiQC use that same environment.
+`--quantify true` aligns each downloaded run to the genome of each partner with STAR and counts reads per gene with featureCounts. Homografts and heterografts are counted the same way, from genome alignments, so a partner's counts in a heterograft can be compared with that species' homograft. The first time this runs it creates a separate conda environment from `conf/expression.yml` (STAR, subread, samtools). FastQC and MultiQC use that same environment.
 
 Each run is assigned its species in `14_expression/quant_plan.tsv`. The `scion` and `rootstock` columns of the sample sheet come first. When they are blank, the ENA organism is used, then the study's species when it has one, then `--quant_species`. A run whose species is unknown is not quantified, and the plan says why.
 
-One Salmon index is built for each species set: `salmon_index_Ath` for an Arabidopsis self-graft, `salmon_index_Ath_Sly` for Arabidopsis on tomato. The transcripts are `01_raw_proteomes/<species>.cds.fna`; `--transcripts` replaces that file for `--quant_species`. Each name in the index is `species|transcript|gene`, and `salmon_index_<key>.transcripts.tsv` lists them. The gene comes from `01_raw_proteomes/<species>.gff3`: the CDS row names the protein, and `locus_tag`, `gene`, or the mRNA's parent names the gene. `expression_targets.tsv` reads the same GFF3 for each crosswalk protein, so a characterized gene and its counts share one locus id (`AT1G01010`, `LOC101263421`). The chromosome FASTA of each species (`01_raw_proteomes/<species>.genome.fna`) is appended as decoy sequence, so a read from an intron, an untranslated end, or an unannotated gene is not forced onto a transcript. A species without that file is indexed without decoys, and the log names it. `--salmon_decoys false` leaves the genomes out.
+One STAR index is built for each species from `01_raw_proteomes/<species>.genome.fna` and `<species>.gff3`, with the GFF3 splice junctions. The index size settings follow the genome length and contig count. A tomato-sized genome needs about 32 GB of memory to index and to align (`process_high`). A species without a chromosome FASTA or GFF3 is not aligned, and the plan names it.
 
-A heterograft run becomes one column per species in `salmon_counts.tsv`, `SRR…_Ath` and `SRR…_Sly`. Each column holds only that partner's genes, so its library size is the reads assigned to that partner. The sample sheet gets one row per column with that species id, and each analysis keeps those species apart. `salmon_qc.tsv` lists the reads assigned to each species in `reads_by_species`.
+featureCounts counts the exons of each gene from a SAF file written from the same GFF3 (`<species>.saf`). The gene is named by `locus_tag`, then `gene`, then the gene the mRNA's parent chain leads to, the same rule protein QC uses. `expression_targets.tsv` reads the same GFF3 for each crosswalk protein, so a characterized gene and its counts share one locus id (`AT1G01010`, `LOC101263421`). Only uniquely mapped reads are counted, unstranded, and a read pair counts once. A read from an intron or an unannotated gene maps to the genome and is not forced onto a gene. STAR's `Log.final.out` for each run and species is in `14_expression/star/`, and the featureCounts tables and summaries are in `14_expression/featurecounts/`.
+
+A heterograft run is aligned to both partner genomes. EAGLE-RC (`eagle-rc --ngi`) compares each read's alignment to the two genomes and assigns it to the one it fits better; a read that fits both equally, for example in a region with no difference between the partners, is ambiguous and counted for neither. Each partner's assigned reads are counted with that partner's annotation. The run becomes one column per species in `gene_counts.tsv`, `SRR…_Ath` and `SRR…_Sly`, so each column's library size is the reads assigned to that partner. The sample sheet (`gene_samples.tsv`) gets one row per column with that species id, and each analysis keeps those species apart. `14_expression/partners/<run>.partners.tsv` and `quant_qc.tsv` list the reads assigned to each partner (`reads_by_species`), the ambiguous reads, and the ambiguous fraction.
+
+EAGLE-RC is not on bioconda. The first heterograft downloads the source at `--eagle_commit` from GitHub and compiles `eagle-rc` against the htslib in `conf/eagle.yml`, so that task needs internet access. The binary is kept in `14_expression/tools/` and reused. `--eagle_rc /path/to/eagle-rc` uses a binary you built instead.
+
+This genome-to-genome assignment fits partners from different genera, such as Arabidopsis on tomato. Partners of the same genus share most of their sequence, and the SNP-based assignment for those pairs is not part of this release.
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda \
@@ -72,7 +78,7 @@ nextflow run workflows/expression.nf -profile hpc,conda \
   --outdir test_out8
 ```
 
-`salmon_counts.tsv` and `salmon_qc.tsv` are written for every quantified run. Differential expression runs on those counts only for samples whose `control_class` is filled. Copy the generated manifest, fill the class, and pass it back:
+`gene_counts.tsv`, `gene_samples.tsv`, and `quant_qc.tsv` are written for every quantified run. Differential expression runs on those counts only for samples whose `control_class` is filled. Copy the generated manifest, fill the class, and pass it back:
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda -resume \
@@ -86,13 +92,13 @@ nextflow run workflows/expression.nf -profile hpc,conda -resume \
   --outdir test_out8
 ```
 
-A curated sheet produces only the contrasts that sheet can support: homograft versus intact, homograft versus a time-matched wound, compatible heterograft versus homograft, and incompatible versus compatible. Those comparisons are not pooled into one graft-versus-control test. A heterograft is quantified against both partners only when `scion` and `rootstock` name two configured species; until then it is quantified against the ENA organism alone.
+A curated sheet produces only the contrasts that sheet can support: homograft versus intact, homograft versus a time-matched wound, compatible heterograft versus homograft, and incompatible versus compatible. Those comparisons are not pooled into one graft-versus-control test. A heterograft is aligned to both partners only when `scion` and `rootstock` name two configured species; until then it is aligned to the ENA organism alone.
 
 ## Read QC
 
 FastQC and MultiQC run after `--download_reads true`, on the FASTQs staged for each run. They do not wait for `control_class`. FastQC is called with `--outdir` and `--threads`, one file at a time. A mate it cannot parse is left out of the report, and the other mate is still written. MultiQC writes `14_expression/multiqc_report.html`, with the per-sample FastQC HTML beside it in `14_expression/fastqc/` so those links still open. `14_expression/expression_qc.html` shows that report inside the shared navigation, and the same wrapper is copied to `15_curated/expression_qc.html` with its own copy of `multiqc_report.html` beside it. The navigation label is Read QC.
 
-With `--quantify true`, MultiQC also reads the Salmon quant directories, so the report includes percent mapped and assigned reads. A run that only passes `--counts` has no FASTQs here, and FastQC is not run.
+With `--quantify true`, MultiQC also reads the STAR logs and featureCounts summaries, so the report includes the uniquely mapped percent and the reads assigned to genes. A run that only passes `--counts` has no FASTQs here, and FastQC is not run.
 
 ## Heatmaps
 
@@ -102,7 +108,7 @@ When a count matrix is available, the workflow writes `14_expression/expression.
 
 `14_expression/timecourse.html` compares those shapes across species and is copied to `15_curated/timecourse.html`. A series is one characterized gene in one study, one species, one control class, and one sampled side. The sample sheet supplies `time_value` and `time_unit` (`h` or `HAG`, `d` or `DAG`). Replicates at the same hour are averaged as log2(CPM + 1), then each series is z-scored on its own. The Spearman correlation uses only hours both species measured, and only when there are at least three. An hour measured in one species is filled in for the other by a straight line between neighboring samples when that gap is at most 48 hours. The page draws that point as an open circle and leaves it out of the correlation. A longer gap is not connected, and no value is added before the first sample or after the last. A range such as `6-240` is not a sample time. Counts stay inside their own study.
 
-The same step writes `timecourse_profiles.tsv` and `timecourse_comparisons.tsv`. Each line is labeled with the scion and rootstock from the sample sheet. A self-graft is named once. On a quantified run the curated manifest's time, scion, and rootstock columns are copied onto `salmon_samples.tsv`.
+The same step writes `timecourse_profiles.tsv` and `timecourse_comparisons.tsv`. Each line is labeled with the scion and rootstock from the sample sheet. A self-graft is named once. On a quantified run the curated manifest's time, scion, and rootstock columns are copied onto `gene_samples.tsv`.
 
 ## Differential expression and coexpression
 

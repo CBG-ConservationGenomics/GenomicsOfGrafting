@@ -4,7 +4,7 @@
 The gene-id crosswalk is the link to public RNA-seq. Counts and promoter
 scans use the locus id, not the OrthoFinder header. When the species' GFF3
 names the gene of the crosswalk protein (NCBI XP_/NP_ ids), that gene is the
-locus id, the same name the Salmon index gives the transcript.
+locus id, the same name featureCounts gives the gene.
 """
 
 from __future__ import annotations

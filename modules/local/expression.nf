@@ -18,7 +18,7 @@ process PREPARE_EXPRESSION_TARGETS {
     }
     """
     set -euo pipefail
-    # The GFF3 names the gene of each NCBI protein, the same gene the Salmon index uses.
+    # The GFF3 names the gene of each NCBI protein, the same gene featureCounts counts.
     python3 ${py} \\
         --crosswalk ${crosswalk} \\
         --families ${families} \\
@@ -333,7 +333,7 @@ process MULTIQC_EXPRESSION {
 
     input:
     path fastqc_dirs
-    path quant_dirs
+    path alignment_logs, stageAs: 'alignment/*'
 
     output:
     path "multiqc_report.html", emit: report
@@ -360,14 +360,9 @@ process MULTIQC_EXPRESSION {
             cp -a "\$item" "fastqc/\$(basename "\$item")"
         fi
     done
-    salmon=()
-    for item in ${quant_dirs}; do
-        if [[ -d "\$item" && -f "\$item/quant.sf" ]]; then
-            salmon+=("\$item")
-        fi
-    done
-    if [[ \${#salmon[@]} -gt 0 ]]; then
-        multiqc fastqc "\${salmon[@]}" --force -o . -n multiqc_report.html --data-dir
+    logs=( alignment/*.Log.final.out alignment/*.summary )
+    if [[ \${#logs[@]} -gt 0 ]]; then
+        multiqc fastqc alignment --force -o . -n multiqc_report.html --data-dir
     else
         multiqc fastqc --force -o . -n multiqc_report.html --data-dir
     fi
@@ -385,7 +380,7 @@ process MULTIQC_EXPRESSION {
     """
 }
 
-process PLAN_SALMON_RUNS {
+process PLAN_QUANT_RUNS {
     label 'process_low'
     publishDir "${params.outdir}/14_expression", mode: 'copy'
 
@@ -400,9 +395,9 @@ process PLAN_SALMON_RUNS {
     path "versions.yml", emit: versions
 
     script:
-    def py = file("${workflow.projectDir}/bin/expression_salmon.py")
+    def py = file("${workflow.projectDir}/bin/expression_align.py")
     if (!py.exists()) {
-        py = file("${workflow.projectDir}/../bin/expression_salmon.py")
+        py = file("${workflow.projectDir}/../bin/expression_align.py")
     }
     """
     set -euo pipefail
@@ -421,69 +416,57 @@ process PLAN_SALMON_RUNS {
     """
 }
 
-process SALMON_INDEX {
-    tag "${index_key}"
+process STAR_INDEX {
+    tag "${species_id}"
     label 'process_high'
     conda "${workflow.projectDir}/../conf/expression.yml"
-    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "salmon_index_*"
 
     input:
-    tuple val(index_key), val(species_ids), path(transcripts, stageAs: 'tx/*'), val(genome_ids), path(genomes, stageAs: 'genome/*'), path(gffs, stageAs: 'gff/*')
+    tuple val(species_id), path(genome, stageAs: 'genome/*'), path(gff, stageAs: 'gff/*')
 
     output:
-    tuple val(index_key), path("salmon_index_${index_key}"), emit: index
-    path "salmon_index_${index_key}.transcripts.tsv", emit: transcripts
+    tuple val(species_id), path("star_${species_id}"), path("${species_id}.saf"), emit: index
     path "versions.yml", emit: versions
 
     script:
-    def py = file("${workflow.projectDir}/bin/expression_salmon.py")
+    def py = file("${workflow.projectDir}/bin/expression_align.py")
     if (!py.exists()) {
-        py = file("${workflow.projectDir}/../bin/expression_salmon.py")
+        py = file("${workflow.projectDir}/../bin/expression_align.py")
     }
-    def txFiles = transcripts instanceof List ? transcripts : [transcripts]
-    def genomeFiles = genomes instanceof List ? genomes : [genomes]
-    def txArgs = [species_ids, txFiles].transpose().collect { sp, f -> "--transcripts '${sp}=${f}'" }.join(' ')
-    def genomeArgs = genome_ids ? [genome_ids, genomeFiles].transpose().collect { sp, f -> "--genome '${sp}=${f}'" }.join(' ') : ''
+    def ramBytes = task.memory ? task.memory.toBytes() : 32000000000L
     """
     set -euo pipefail
-    # Transcripts of every species in the graft, with each genome appended as decoys.
-    # Each species' GFF3 names the gene of each transcript.
-    gff_args=()
-    for gff in ${gffs}; do
-        if [[ "\$gff" == *.gff3 ]]; then
-            gff_args+=(--gff "\$gff")
-        fi
-    done
-    python3 ${py} gentrome \\
-        ${txArgs} \\
-        ${genomeArgs} \\
-        \${gff_args[@]+"\${gff_args[@]}"} \\
-        --out-fasta gentrome.fa \\
-        --out-decoys decoys.txt \\
-        --out-map salmon_index_${index_key}.transcripts.tsv
-    if [[ -s decoys.txt ]]; then
-        salmon index -t gentrome.fa -d decoys.txt -i salmon_index_${index_key} -k 31 --threads ${task.cpus}
-    else
-        echo "[salmon] no chromosome FASTA for ${index_key}; building the index without decoys" >&2
-        salmon index -t gentrome.fa -i salmon_index_${index_key} -k 31 --threads ${task.cpus}
-    fi
-    rm -f gentrome.fa
-    salmon --version > versions.yml
+    # featureCounts counts exons by the gene protein QC named, so counts and candidates share one locus id.
+    python3 ${py} saf --gff ${gff} --out ${species_id}.saf
+    sizes=\$(python3 ${py} star-params --genome ${genome})
+    mkdir -p star_${species_id}
+    STAR --runMode genomeGenerate \\
+        --runThreadN ${task.cpus} \\
+        --genomeDir star_${species_id} \\
+        --genomeFastaFiles ${genome} \\
+        --sjdbGTFfile ${gff} \\
+        --sjdbGTFtagExonParentTranscript Parent \\
+        --sjdbOverhang 100 \\
+        --limitGenomeGenerateRAM ${ramBytes} \\
+        --outFileNamePrefix star_${species_id}/ \\
+        \$sizes
+    echo "STAR: \$(STAR --version)" > versions.yml
     """
 }
 
-process SALMON_QUANT {
-    tag "${run_accession}"
+process STAR_ALIGN {
+    tag "${run_accession} ${species_id}"
     label 'process_high'
     maxForks 4
     conda "${workflow.projectDir}/../conf/expression.yml"
-    publishDir "${params.outdir}/14_expression/salmon", mode: 'copy', pattern: "*_quant"
+    publishDir "${params.outdir}/14_expression/star", mode: 'copy', pattern: "*.Log.final.out"
 
     input:
-    tuple val(index_key), path(index), val(study_id), val(run_accession), path(readdir)
+    tuple val(species_id), path(index), val(study_id), val(run_accession), path(readdir)
 
     output:
-    tuple val(study_id), val(run_accession), path("${run_accession}_quant"), emit: quant
+    tuple val(study_id), val(run_accession), val(species_id), path("${run_accession}__${species_id}.bam"), env(READ_MODE), emit: bam
+    path "${run_accession}__${species_id}.Log.final.out", emit: log
 
     script:
     def py = file("${workflow.projectDir}/bin/expression_fastq.py")
@@ -492,65 +475,136 @@ process SALMON_QUANT {
     }
     """
     set -euo pipefail
-    shopt -s nullglob
-    ones=( ${readdir}/*_1.fastq.gz ${readdir}/*_1.fq.gz )
-    twos=( ${readdir}/*_2.fastq.gz ${readdir}/*_2.fq.gz )
-    good1=()
-    good2=()
-    keep() {
-        if python3 ${py} --check-fastq "\$1"; then
-            return 0
-        fi
-        echo "[salmon] \$1 is not a readable FASTQ; leaving it out of this quantification" >&2
-        return 1
-    }
-    for read in "\${ones[@]}"; do
-        if keep "\$read"; then good1+=("\$read"); fi
-    done
-    for read in "\${twos[@]}"; do
-        if keep "\$read"; then good2+=("\$read"); fi
-    done
-    if [[ \${#good1[@]} -ge 1 && \${#good2[@]} -ge 1 ]]; then
-        salmon quant -i ${index} -l A -1 "\${good1[@]}" -2 "\${good2[@]}" \\
-            -o ${run_accession}_quant --threads ${task.cpus}
-    elif [[ \${#good1[@]} -ge 1 ]]; then
-        echo "[salmon] quantifying ${run_accession} single-end; the other mate is not a readable FASTQ" >&2
-        salmon quant -i ${index} -l A -r "\${good1[@]}" \\
-            -o ${run_accession}_quant --threads ${task.cpus}
-    elif [[ \${#good2[@]} -ge 1 ]]; then
-        echo "[salmon] quantifying ${run_accession} single-end; the other mate is not a readable FASTQ" >&2
-        salmon quant -i ${index} -l A -r "\${good2[@]}" \\
-            -o ${run_accession}_quant --threads ${task.cpus}
-    else
-        singles=( ${readdir}/*.fastq.gz ${readdir}/*.fq.gz ${readdir}/*.fastq )
-        good=()
-        for read in "\${singles[@]}"; do
-            if keep "\$read"; then good+=("\$read"); fi
-        done
-        if [[ \${#good[@]} -ge 1 ]]; then
-            salmon quant -i ${index} -l A -r "\${good[@]}" \\
-                -o ${run_accession}_quant --threads ${task.cpus}
-        else
-            echo "No readable FASTQ files in ${readdir}" >&2
-            exit 1
-        fi
+    # A mate that is not a readable FASTQ is left out, and the run is aligned single-end.
+    mapfile -t picked < <(python3 ${py} --pick ${readdir})
+    READ_MODE="\${picked[0]:-}"
+    if [[ -z "\$READ_MODE" || -z "\${picked[1]:-}" ]]; then
+        echo "No readable FASTQ files in ${readdir}" >&2
+        exit 1
     fi
+    reads=("\${picked[1]}")
+    if [[ "\$READ_MODE" == paired ]]; then
+        reads+=("\${picked[2]}")
+    fi
+    STAR --runThreadN ${task.cpus} \\
+        --genomeDir ${index} \\
+        --readFilesIn "\${reads[@]}" \\
+        --readFilesCommand gzip -cdf \\
+        --outSAMtype BAM Unsorted \\
+        --outSAMattributes NH HI AS nM NM MD \\
+        --outFilterMultimapNmax 20 \\
+        --outSAMunmapped None \\
+        --outFileNamePrefix ${run_accession}__${species_id}.
+    mv ${run_accession}__${species_id}.Aligned.out.bam ${run_accession}__${species_id}.bam
     """
 }
 
-process COLLECT_SALMON_COUNTS {
+process BUILD_EAGLE_RC {
+    label 'process_low'
+    conda "${workflow.projectDir}/../conf/eagle.yml"
+    storeDir "${params.outdir}/14_expression/tools"
+
+    input:
+    val ready
+
+    output:
+    path "eagle-rc", emit: binary
+
+    script:
+    """
+    set -euo pipefail
+    # EAGLE-RC is not on bioconda; it is built once against the htslib in conf/eagle.yml.
+    curl -fsSL https://github.com/tony-kuo/eagle/archive/${params.eagle_commit}.tar.gz | tar xz
+    cd eagle-${params.eagle_commit}
+    cc=\${CC:-gcc}
+    \$cc -O2 -pthread -I\$CONDA_PREFIX/include -c vector.c util.c calc.c heap.c
+    \$cc -O2 -pthread -I\$CONDA_PREFIX/include eagle-rc.c -o ../eagle-rc vector.o util.o calc.o heap.o \\
+        -L\$CONDA_PREFIX/lib -Wl,-rpath,\$CONDA_PREFIX/lib -lhts -lm -lz -lpthread
+    """
+}
+
+process ASSIGN_PARTNER_READS {
+    tag "${run_accession}"
+    label 'process_high'
+    maxForks 4
+    conda "${workflow.projectDir}/../conf/eagle.yml"
+    publishDir "${params.outdir}/14_expression/partners", mode: 'copy', pattern: "*.partners.tsv"
+
+    input:
+    tuple val(study_id), val(run_accession), val(read_mode), val(species1), path(bam1), path(genome1, stageAs: 'ref1/*'), val(species2), path(bam2), path(genome2, stageAs: 'ref2/*')
+    path eagle_rc
+
+    output:
+    tuple val(study_id), val(run_accession), val(species1), path("${run_accession}__${species1}.assigned.bam"), val(read_mode), emit: first
+    tuple val(study_id), val(run_accession), val(species2), path("${run_accession}__${species2}.assigned.bam"), val(read_mode), emit: second
+    path "${run_accession}.partners.tsv", emit: partners
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_align.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_align.py")
+    }
+    def paired = read_mode == 'paired' ? '--paired' : ''
+    """
+    set -euo pipefail
+    # Each read is compared between its alignment to the two partner genomes.
+    # REF is ${species1}, ALT is ${species2}, and UNK is counted for neither.
+    ./${eagle_rc} --ngi ${paired} --isc --splice \\
+        --ref1=${genome1} --bam1=${bam1} \\
+        --ref2=${genome2} --bam2=${bam2} \\
+        -o ${run_accession} > ${run_accession}.eagle.list
+    mv ${run_accession}1.ref.bam ${run_accession}__${species1}.assigned.bam
+    mv ${run_accession}2.ref.bam ${run_accession}__${species2}.assigned.bam
+    rm -f ${run_accession}1.*.bam ${run_accession}2.*.bam
+    python3 ${py} partners \\
+        --list ${run_accession}.eagle.list \\
+        --run ${run_accession} \\
+        --ref1 ${species1} \\
+        --ref2 ${species2} \\
+        --out ${run_accession}.partners.tsv
+    rm -f ${run_accession}.eagle.list
+    """
+}
+
+process FEATURECOUNTS {
+    tag "${run_accession} ${species_id}"
+    label 'process_medium'
+    conda "${workflow.projectDir}/../conf/expression.yml"
+    publishDir "${params.outdir}/14_expression/featurecounts", mode: 'copy', pattern: "*.counts.txt*"
+
+    input:
+    tuple val(study_id), val(run_accession), val(species_id), path(bam), val(read_mode), path(saf)
+
+    output:
+    path "${run_accession}__${species_id}.counts.txt", emit: counts
+    path "${run_accession}__${species_id}.counts.txt.summary", emit: summary
+
+    script:
+    def pairs = read_mode == 'paired' ? '-p --countReadPairs' : ''
+    """
+    set -euo pipefail
+    # Unique alignments only, unstranded, one count per read pair.
+    featureCounts -T ${task.cpus} -F SAF -a ${saf} ${pairs} -s 0 \\
+        -o ${run_accession}__${species_id}.counts.txt ${bam}
+    """
+}
+
+process COLLECT_GENE_COUNTS {
     label 'process_low'
     publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
-    path quants
+    path counts, stageAs: 'counts/*'
+    path summaries, stageAs: 'counts/*'
+    path star_logs, stageAs: 'star/*'
+    path partners, stageAs: 'partners/*'
     path manifest
     path quant_plan
 
     output:
-    path "salmon_counts.tsv", emit: counts
-    path "salmon_samples.tsv", emit: samples
-    path "salmon_qc.tsv", emit: qc
+    path "gene_counts.tsv", emit: counts
+    path "gene_samples.tsv", emit: samples
+    path "quant_qc.tsv", emit: qc
     path "versions.yml", emit: versions
 
     script:
@@ -560,14 +614,18 @@ process COLLECT_SALMON_COUNTS {
     }
     """
     set -euo pipefail
+    shopt -s nullglob
+    partner_files=( partners/*.partners.tsv )
     python3 ${py} \\
-        --quant ${quants} \\
+        --featurecounts counts/*.counts.txt \\
+        --star-logs star/*.Log.final.out \\
+        --partners \${partner_files[@]+"\${partner_files[@]}"} \\
         --manifest ${manifest} \\
         --plan ${quant_plan} \\
         --species-id '${params.quant_species}' \\
-        --counts salmon_counts.tsv \\
-        --samples salmon_samples.tsv \\
-        --qc salmon_qc.tsv
+        --counts gene_counts.tsv \\
+        --samples gene_samples.tsv \\
+        --qc quant_qc.tsv
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

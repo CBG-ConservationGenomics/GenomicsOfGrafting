@@ -43,8 +43,9 @@ params.download_reads               = false
 params.expression_studies           = ''
 params.quantify                     = false
 params.transcripts                  = null
+params.eagle_rc                     = ''
+params.eagle_commit                 = 'adbdcb17c460a52dd27a2a8767d97add693bbb0e'
 params.quant_species                = ''
-params.salmon_decoys                = true
 params.sample_manifest              = null
 
 include { PREPARE_EXPRESSION_TARGETS } from '../modules/local/expression'
@@ -58,10 +59,13 @@ include { DOWNLOAD_EXPRESSION_READS } from '../modules/local/expression'
 include { FASTQC_EXPRESSION         } from '../modules/local/expression'
 include { MULTIQC_EXPRESSION        } from '../modules/local/expression'
 include { WRITE_SAMPLE_MANIFEST     } from '../modules/local/expression'
-include { PLAN_SALMON_RUNS          } from '../modules/local/expression'
-include { SALMON_INDEX              } from '../modules/local/expression'
-include { SALMON_QUANT              } from '../modules/local/expression'
-include { COLLECT_SALMON_COUNTS     } from '../modules/local/expression'
+include { PLAN_QUANT_RUNS           } from '../modules/local/expression'
+include { STAR_INDEX                } from '../modules/local/expression'
+include { STAR_ALIGN                } from '../modules/local/expression'
+include { BUILD_EAGLE_RC            } from '../modules/local/expression'
+include { ASSIGN_PARTNER_READS      } from '../modules/local/expression'
+include { FEATURECOUNTS             } from '../modules/local/expression'
+include { COLLECT_GENE_COUNTS       } from '../modules/local/expression'
 include { WRITE_EXPRESSION_HEATMAP  } from '../modules/local/expression'
 include { WRITE_EXPRESSION_TIMECOURSE } from '../modules/local/expression'
 include { WRITE_EXPRESSION_NETWORK  } from '../modules/local/expression'
@@ -97,9 +101,8 @@ workflow {
     def speciesYaml = repoFile(params.species_yaml, "conf/species.yaml")
     def empty = file("${repoRoot}/assets/empty.tsv")
 
-    // Per-species files written by main.nf: transcripts, chromosome FASTA, and the GFF3 that names each gene.
+    // Per-species files written by main.nf: the chromosome FASTA and the GFF3 that names each gene.
     def rawDir = file("${outRoot}/01_raw_proteomes")
-    def transcriptFiles = [:]
     def genomeFiles = [:]
     def gffFiles = [:]
     if (rawDir.isDirectory()) {
@@ -107,9 +110,7 @@ workflow {
             if (item.size() == 0) {
                 return
             }
-            if (item.name.endsWith(".cds.fna")) {
-                transcriptFiles[item.name - ".cds.fna"] = item
-            } else if (item.name.endsWith(".genome.fna")) {
+            if (item.name.endsWith(".genome.fna")) {
                 genomeFiles[item.name - ".genome.fna"] = item
             } else if (item.name.endsWith(".gff3")) {
                 gffFiles[item.name - ".gff3"] = item
@@ -137,78 +138,101 @@ workflow {
         WRITE_SAMPLE_MANIFEST(ch_run_table, ch_plan)
         FASTQC_EXPRESSION(DOWNLOAD_EXPRESSION_READS.out.reads)
         if (params.quantify) {
-            // One transcriptome per species: 01_raw_proteomes/<id>.cds.fna, or --transcripts for --quant_species.
-            if (!params.salmon_decoys) {
-                genomeFiles = [:]
-            }
+            // Every run is aligned to the genome of each partner with STAR and counted with featureCounts.
             if (params.transcripts) {
-                if (!params.quant_species) {
-                    error "--transcripts needs --quant_species, the species id those transcripts belong to"
-                }
-                transcriptFiles[params.quant_species] = file(params.transcripts)
+                error "--transcripts is no longer used. STAR aligns to ${rawDir}/<species>.genome.fna with that species' GFF3."
             }
-            if (!transcriptFiles) {
-                error "No transcripts for --quantify. Run main.nf so ${rawDir} has <species>.cds.fna, or set --transcripts and --quant_species."
+            def alignable = genomeFiles.keySet().findAll { gffFiles[it] }.sort()
+            if (!alignable) {
+                error "No genome to align to. Run main.nf so ${rawDir} has <species>.genome.fna and <species>.gff3."
             }
-            def withDecoys = transcriptFiles.keySet().findAll { genomeFiles[it] }.sort()
-            def withoutDecoys = transcriptFiles.keySet().findAll { !genomeFiles[it] }.sort()
-            if (withDecoys) {
-                log.info "Salmon decoys: chromosome FASTA for ${withDecoys.join(', ')}."
-            }
-            if (withoutDecoys) {
-                log.info "No chromosome FASTA for ${withoutDecoys.join(', ')}; those transcripts are indexed without decoys."
+            def notAlignable = gffFiles.keySet().findAll { !genomeFiles[it] }.sort()
+            log.info "STAR genomes: ${alignable.join(', ')}."
+            if (notAlignable) {
+                log.info "No chromosome FASTA for ${notAlignable.join(', ')}; runs of those species are not aligned."
             }
             def manifestForCounts = params.sample_manifest
                 ? Channel.value(file(params.sample_manifest))
                 : WRITE_SAMPLE_MANIFEST.out.manifest
-            PLAN_SALMON_RUNS(manifestForCounts, speciesYaml, ch_plan, transcriptFiles.keySet().sort().join(','))
-            def ch_quant_rows = PLAN_SALMON_RUNS.out.plan
+            PLAN_QUANT_RUNS(manifestForCounts, speciesYaml, ch_plan, alignable.join(','))
+            def ch_quant_rows = PLAN_QUANT_RUNS.out.plan
                 .splitCsv(header: true, sep: '\t')
                 .filter { row -> row.index_key }
             ch_quant_rows
-                .map { row -> row.index_key }
+                .flatMap { row -> row.species_ids.tokenize(';') }
                 .unique()
-                .map { key ->
-                    def ids = key.tokenize('_')
-                    def decoyIds = ids.findAll { genomeFiles[it] }
-                    def gffIds = ids.findAll { gffFiles[it] }
+                .map { sp -> tuple(sp, genomeFiles[sp], gffFiles[sp]) }
+                .set { ch_index_inputs }
+            STAR_INDEX(ch_index_inputs)
+            def ch_partners = ch_quant_rows.map { row -> tuple(row.run_accession, row.species_ids.tokenize(';')) }
+            ch_quant_rows
+                .flatMap { row -> row.species_ids.tokenize(';').collect { sp -> tuple(row.run_accession, sp) } }
+                .combine(DOWNLOAD_EXPRESSION_READS.out.reads.map { study, run, dir -> tuple(run, study, dir) }, by: 0)
+                .map { run, sp, study, dir -> tuple(sp, study, run, dir) }
+                .combine(STAR_INDEX.out.index.map { sp, index, saf -> tuple(sp, index) }, by: 0)
+                .map { sp, study, run, dir, index -> tuple(sp, index, study, run, dir) }
+                .set { ch_align_inputs }
+            STAR_ALIGN(ch_align_inputs)
+            STAR_ALIGN.out.bam
+                .map { study, run, sp, bam, mode -> tuple(run, study, sp, bam, mode) }
+                .combine(ch_partners, by: 0)
+                .branch { run, study, sp, bam, mode, partners ->
+                    homograft: partners.size() == 1
+                    heterograft: partners.size() == 2
+                }
+                .set { ch_aligned }
+            // A heterograft is aligned to both partners; EAGLE-RC keeps each read with the genome it fits.
+            ch_aligned.heterograft
+                .map { run, study, sp, bam, mode, partners -> tuple(run, [study, mode, partners, sp, bam]) }
+                .groupTuple(size: 2)
+                .map { run, items ->
+                    def partners = items[0][2]
+                    def first = items.find { it[3] == partners[0] }
+                    def second = items.find { it[3] == partners[1] }
                     tuple(
-                        key,
-                        ids,
-                        ids.collect { transcriptFiles[it] },
-                        decoyIds,
-                        decoyIds ? decoyIds.collect { genomeFiles[it] } : [empty],
-                        gffIds ? gffIds.collect { gffFiles[it] } : [empty],
+                        items[0][0], run, items[0][1],
+                        partners[0], first[4], genomeFiles[partners[0]],
+                        partners[1], second[4], genomeFiles[partners[1]]
                     )
                 }
-                .set { ch_index_inputs }
-            SALMON_INDEX(ch_index_inputs)
-            DOWNLOAD_EXPRESSION_READS.out.reads
-                .map { study, run, dir -> tuple(run, study, dir) }
-                .join(ch_quant_rows.map { row -> tuple(row.run_accession, row.index_key) })
-                .map { run, study, dir, key -> tuple(key, study, run, dir) }
-                .combine(SALMON_INDEX.out.index, by: 0)
-                .map { key, study, run, dir, index -> tuple(key, index, study, run, dir) }
-                .set { ch_quant_inputs }
-            SALMON_QUANT(ch_quant_inputs)
-            COLLECT_SALMON_COUNTS(
-                SALMON_QUANT.out.quant.map { study, run, quant -> quant }.collect(),
+                .set { ch_partner_inputs }
+            def ch_eagle
+            if (params.eagle_rc) {
+                ch_eagle = Channel.value(file(params.eagle_rc))
+            } else {
+                BUILD_EAGLE_RC(ch_partner_inputs.first().map { true })
+                ch_eagle = BUILD_EAGLE_RC.out.binary
+            }
+            ASSIGN_PARTNER_READS(ch_partner_inputs, ch_eagle)
+            ch_aligned.homograft
+                .map { run, study, sp, bam, mode, partners -> tuple(study, run, sp, bam, mode) }
+                .mix(ASSIGN_PARTNER_READS.out.first, ASSIGN_PARTNER_READS.out.second)
+                .map { study, run, sp, bam, mode -> tuple(sp, study, run, bam, mode) }
+                .combine(STAR_INDEX.out.index.map { sp, index, saf -> tuple(sp, saf) }, by: 0)
+                .map { sp, study, run, bam, mode, saf -> tuple(study, run, sp, bam, mode, saf) }
+                .set { ch_count_inputs }
+            FEATURECOUNTS(ch_count_inputs)
+            COLLECT_GENE_COUNTS(
+                FEATURECOUNTS.out.counts.collect(),
+                FEATURECOUNTS.out.summary.collect(),
+                STAR_ALIGN.out.log.collect(),
+                ASSIGN_PARTNER_READS.out.partners.collect().ifEmpty([empty]),
                 manifestForCounts,
-                PLAN_SALMON_RUNS.out.plan,
+                PLAN_QUANT_RUNS.out.plan
             )
-            quantCounts = COLLECT_SALMON_COUNTS.out.counts
-            quantSamples = COLLECT_SALMON_COUNTS.out.samples
+            quantCounts = COLLECT_GENE_COUNTS.out.counts
+            quantSamples = COLLECT_GENE_COUNTS.out.samples
             MULTIQC_EXPRESSION(
                 FASTQC_EXPRESSION.out.reports.collect(),
-                SALMON_QUANT.out.quant.map { study, run, quant -> quant }.collect(),
+                STAR_ALIGN.out.log.mix(FEATURECOUNTS.out.summary).collect(),
             )
-            log.info "Read QC runs FastQC on the downloaded FASTQs and includes the Salmon quant directories."
+            log.info "Read QC runs FastQC on the downloaded FASTQs and includes the STAR and featureCounts summaries."
         } else {
             MULTIQC_EXPRESSION(
                 FASTQC_EXPRESSION.out.reports.collect(),
                 Channel.value(empty),
             )
-            log.info "Read QC runs FastQC on the downloaded FASTQs. Pass --quantify true to add Salmon mapping rates."
+            log.info "Read QC runs FastQC on the downloaded FASTQs. Pass --quantify true to add STAR mapping rates."
         }
     } else {
         log.info "SRA downloads are off. Pass --download_reads true to fetch FASTQs for the ready studies."
@@ -240,7 +264,7 @@ workflow {
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
         WGCNA_EXPRESSION(quantCounts, quantSamples, ch_targets, ch_plan)
-        log.info "Contrasts use salmon_counts.tsv. A run is tested only after its control_class is filled in sample_manifest.tsv."
+        log.info "Contrasts use gene_counts.tsv. A run is tested only after its control_class is filled in sample_manifest.tsv."
         log.info "WGCNA runs one study at a time when that study has at least ${params.wgcna_min_samples} samples. A smaller study is skipped."
     } else {
         ch_de = Channel.value(empty)

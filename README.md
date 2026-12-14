@@ -48,7 +48,7 @@ Produce:
 | **Report tables** | Polished family table + wide %ID-by-species |
 | **Evolutionary patterns** | Graft outcomes plus selection, convergence, ancestral reconstruction, divergence, and candidate ranking |
 | **AlphaFold** | Last CPU step: handoff limited to prioritized families; separate GPU ColabFold workflow; CPU structure comparison |
-| **Expression** | Separate workflow. Study plan for public graft-junction RNA-seq, optional SRA download with FastQC/MultiQC, Salmon counts from one decoy-aware index per species set (a heterograft is split into one column per species, and gene names come from the GFF3), one heatmap and one Spearman neighborhood per experiment, and WGCNA when a study has at least 15 samples. Promoter motifs use the chromosome FASTA. Pages are copied into the curated report |
+| **Expression** | Separate workflow. Study plan for public graft-junction RNA-seq, optional SRA download with FastQC/MultiQC, STAR alignment to each partner's genome with featureCounts gene counts (a heterograft's reads are assigned to a partner with EAGLE-RC and split into one column per species; gene names come from the GFF3), one heatmap and one Spearman neighborhood per experiment, and WGCNA when a study has at least 15 samples. Promoter motifs use the chromosome FASTA. Pages are copied into the curated report |
 
 ### Run / debug notes so far (HPC)
 
@@ -120,11 +120,13 @@ Produce:
 │        quant plan: species per run (scion / rootstock, ENA organism)                   │
 │                                      │                                                 │
 │                                      ▼                                                 │
-│        Salmon index per species set: CDS of each partner + genome decoys,              │
-│        transcripts named species|transcript|gene from the GFF3                         │
+│        STAR index per species: genome + GFF3; every run aligned to each partner        │
 │                                      │                                                 │
 │                                      ▼                                                 │
-│        Salmon quant ──► counts by locus (heterograft: one column per species)          │
+│        heterograft: EAGLE-RC assigns each read to the partner genome it fits           │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│        featureCounts ──► counts by locus (heterograft: one column per species)         │
 │                                      │                                                 │
 │                    ┌─────────────────┼─────────────────┬────────────────┐              │
 │                    ▼                 ▼                 ▼                ▼              │
@@ -147,9 +149,9 @@ Secondary entrypoints:
 | `workflows/graft_phenotype.nf` | Evolutionary patterns only (after OrthoFinder exists) |
 | `workflows/alphafold.nf` | GPU folding |
 | `workflows/compare_structures.nf` | Post-AF structure comparison |
-| `workflows/expression.nf` | Public graft-junction RNA-seq (after the crosswalk exists): study plan, download, FastQC/MultiQC, Salmon, heatmaps, Spearman, WGCNA, time courses, promoters |
+| `workflows/expression.nf` | Public graft-junction RNA-seq (after the crosswalk exists): study plan, download, FastQC/MultiQC, STAR + featureCounts, heatmaps, Spearman, WGCNA, time courses, promoters |
 
-Expression reads the characterized genes from `gene_id_crosswalk.tsv` and the public junction datasets in `data/graft_junction_rnaseq.tsv`. `--download_reads true` fetches the SRA FASTQs and runs FastQC and MultiQC. `--quantify true` estimates counts with Salmon. The heatmap, Spearman network, Read QC page, and WGCNA page are copied to `15_curated/`. See [`docs/expression.md`](docs/expression.md).
+Expression reads the characterized genes from `gene_id_crosswalk.tsv` and the public junction datasets in `data/graft_junction_rnaseq.tsv`. `--download_reads true` fetches the SRA FASTQs and runs FastQC and MultiQC. `--quantify true` aligns the reads to the genomes with STAR and counts them with featureCounts. The heatmap, Spearman network, Read QC page, and WGCNA page are copied to `15_curated/`. See [`docs/expression.md`](docs/expression.md).
 
 ---
 
@@ -239,7 +241,7 @@ XP_023545678.1	Cucurbita pepo
 | 1 | Gene symbol (`WOX4`), locus ID (`Solyc04g078650`, `AT1G46480`), or a symbol with its locus in parentheses (`IAA12 (AT1G04550)`). The locus in parentheses is used as written, and the symbol becomes the display name |
 | 2 | Genus and species (`Solanum lycopersicum`). A short id such as `Sly` is also accepted. A gene symbol after the species is ignored |
 
-A locus id can stand alone. `At1g46480` is Arabidopsis, `Solyc04g078650` is tomato, a `Niben` id is *N. benthamiana*, and a locus that starts with `Cp` is *C. pepo*. `data/genes_of_interest.txt` is the file the pipeline reads. `data/genes_of_interest_11-09-2026.tsv` is a dated copy with a species on every line. `data/genes_of_interest_12-12-2026.txt` is the 65 Arabidopsis genes from `data/candidate_genes_12-12-2026.csv`, as `SYMBOL (AGI)<TAB>Arabidopsis thaliana`; pass it with `--genes_of_interest`.
+A locus id can stand alone. `At1g46480` is Arabidopsis, `Solyc04g078650` is tomato, a `Niben` id is *N. benthamiana*, and a locus that starts with `Cp` is *C. pepo*. `data/genes_of_interest.txt` is the file the pipeline reads. `data/genes_of_interest_11-09-2026.tsv` is a dated copy with a species on every line. `data/genes_of_interest_12-12-2026.txt` is 65 Arabidopsis genes, as `SYMBOL (AGI)<TAB>Arabidopsis thaliana`; pass it with `--genes_of_interest`.
 
 Symbols and locus IDs are normalized before they are compared with the annotation. `Solyc04g078650` matches the protein `Solyc04g078650.4.1`. A dotted BAC gene name such as `F8D20.60` stays whole, so the clone name is not shared by every gene on that BAC. An AGI id such as `AT4G35550` stays on the gene whose `locus_tag` is that id. A species prefix is removed (`SlWOX4` is searched as `WOX4`, and `GH9B3` matches the synonym `ATGH9B3`). A symbol matches a GFF gene symbol when the annotation has one. It also matches a functional description that uses the expanded family name and the same number: ITAG stores tomato WOX4 as “wuschel related homobox 4”, with no `WOX4` token. A `-like` name is not matched to a different number (`WRKY70-like` does not become WRKY80). The protein that matched is stored as `reference_member` and is the reference for % identity, the family table, and AlphaFold pairs. How each name resolved is written to `gene_id_crosswalk.tsv`. If several literature genes fall in one orthogroup, the first one in this file is the reference. A characterized gene that OrthoFinder left unassigned is still selected, under an `UNASSIGNED_` id, so annotation can run on that protein.
 
@@ -431,7 +433,7 @@ nextflow run workflows/expression.nf -profile hpc,conda \
   --outdir test_out8
 ```
 
-`14_expression/study_plan.tsv` marks each catalog row `ready`, `no_candidate`, `no_genome`, or `deferred`. To download one ready study and quantify it with Salmon, add `--download_reads true` and `--quantify true`. Each species' CDS and chromosome FASTA are read from `01_raw_proteomes/`. `--quant_species` names the species for a run whose sample sheet and ENA record do not. The first Salmon run builds a conda environment from `conf/expression.yml`.
+`14_expression/study_plan.tsv` marks each catalog row `ready`, `no_candidate`, `no_genome`, or `deferred`. To download one ready study and quantify it, add `--download_reads true` and `--quantify true`. Each species' chromosome FASTA and GFF3 are read from `01_raw_proteomes/`. `--quant_species` names the species for a run whose sample sheet and ENA record do not. The first quantified run builds a conda environment from `conf/expression.yml`, and the first heterograft builds `eagle-rc` from `conf/eagle.yml` (this step downloads the EAGLE source from GitHub).
 
 ```bash
 nextflow run workflows/expression.nf -profile hpc,conda -resume \
@@ -444,7 +446,7 @@ nextflow run workflows/expression.nf -profile hpc,conda -resume \
   --outdir test_out8
 ```
 
-FASTQs go to `14_expression/reads/`. Each ENA URL is tried as https, then http, then ftp, and a partial file is continued. Salmon builds one index per species set from `01_raw_proteomes/<species>.cds.fna`, with that species' chromosome FASTA appended as decoys. A heterograft whose `scion` and `rootstock` name two configured species is quantified against both transcriptomes and becomes one count column per species. Counts are Salmon `NumReads` summed by locus, in `salmon_counts.tsv`. `expression.html` is one heatmap per study and species: the heading names the species, and the rows are the characterized genes of that species, colored by log2(CPM + 1). A dot means that locus was not in the count matrix. `timecourse.html` compares the z-scored shape of an orthogroup across species at the hours both studies measured. A missing hour is filled in only between neighboring samples at most 48 hours apart, and that point is not part of the correlation. `network.html` is the Spearman page. It draws that correlation neighborhood for the same counts: one study and species at a time, named in the study menu and in the caption, a characterized gene or neighborhood in focus, and a control for how many of the strongest links to show. That graph is not a WGCNA module. Both pages are copied to `15_curated/`. When reads are downloaded, FastQC and MultiQC write `expression_qc.html` (navigation label Read QC): reads per sample, and, if Salmon also ran, the percent that mapped. That page is copied to `15_curated/` as well. A count matrix supplied with `--counts` does not invent those FASTQ checks. WGCNA runs in R on each study that has at least 15 samples (`--wgcna_min_samples`), one study at a time, and writes `wgcna.html`. The page lists which studies ran, which were skipped, the module of each characterized gene, and the eigengene correlations. It also draws each module from the signed adjacency at the soft-threshold power chosen inside that study. Grey is unassigned and is not linked. `wgcna_edges.tsv` holds those edges. The first WGCNA run builds a conda environment from `conf/wgcna.yml`. A smaller study is skipped and listed. The Spearman page stays in place.
+FASTQs go to `14_expression/reads/`. Each ENA URL is tried as https, then http, then ftp, and a partial file is continued. STAR builds one index per species from `01_raw_proteomes/<species>.genome.fna` and `<species>.gff3`, and every run is aligned to the genome of each of its partners. A heterograft whose `scion` and `rootstock` name two configured species is aligned to both genomes, EAGLE-RC assigns each read to the genome it fits, and it becomes one count column per species. A homograft is counted from the same STAR alignment without that step. featureCounts counts uniquely mapped reads on the exons of each GFF3 gene, in `gene_counts.tsv`. `expression.html` is one heatmap per study and species: the heading names the species, and the rows are the characterized genes of that species, colored by log2(CPM + 1). A dot means that locus was not in the count matrix. `timecourse.html` compares the z-scored shape of an orthogroup across species at the hours both studies measured. A missing hour is filled in only between neighboring samples at most 48 hours apart, and that point is not part of the correlation. `network.html` is the Spearman page. It draws that correlation neighborhood for the same counts: one study and species at a time, named in the study menu and in the caption, a characterized gene or neighborhood in focus, and a control for how many of the strongest links to show. That graph is not a WGCNA module. Both pages are copied to `15_curated/`. When reads are downloaded, FastQC and MultiQC write `expression_qc.html` (navigation label Read QC): reads per sample, and, if quantification also ran, STAR's uniquely mapped percent and the reads featureCounts assigned to genes. That page is copied to `15_curated/` as well. A count matrix supplied with `--counts` does not invent those FASTQ checks. WGCNA runs in R on each study that has at least 15 samples (`--wgcna_min_samples`), one study at a time, and writes `wgcna.html`. The page lists which studies ran, which were skipped, the module of each characterized gene, and the eigengene correlations. It also draws each module from the signed adjacency at the soft-threshold power chosen inside that study. Grey is unassigned and is not linked. `wgcna_edges.tsv` holds those edges. The first WGCNA run builds a conda environment from `conf/wgcna.yml`. A smaller study is skipped and listed. The Spearman page stays in place.
 
 Differential expression runs on those counts only after `control_class` is filled. Copy `sample_manifest.generated.tsv`, set each union or flank sample to `intact`, `wound`, `homograft`, `compatible_heterograft`, or `incompatible_heterograft`, and resume with `--sample_manifest`. Contrasts stay separate. They are not pooled into one graft-versus-control test. The Spearman page does not use that column. WGCNA still writes modules without it, and writes the eigengene-versus-class table once the column is filled. Promoter motif counts use `01_raw_proteomes/<species>.genome.fna` and the GFF from that same assembly. When `15_curated/candidates.html` already exists, this workflow rewrites it so each family shows that gene's strongest contrast, Spearman neighborhood, and promoter counts beside the sequence differences and the structure comparison. Details are in [`docs/expression.md`](docs/expression.md).
 
@@ -491,9 +493,9 @@ These defaults come from `nextflow.config`. `conf/server.config.example` is load
 | `--expression_min_correlation` | `0.7` | Absolute Spearman correlation kept on the Spearman page |
 | `--expression_min_samples` | `6` | Minimum samples for a Spearman edge |
 | `--download_reads` | `false` | Fetch SRA FASTQs for the expression workflow and run FastQC and MultiQC |
-| `--quantify` | `false` | Salmon quantification. Transcripts come from `01_raw_proteomes/<species>.cds.fna`; `--transcripts` replaces that file for `--quant_species` |
+| `--quantify` | `false` | STAR alignment to `01_raw_proteomes/<species>.genome.fna` and featureCounts on that species' GFF3. A heterograft's reads are assigned to a partner with EAGLE-RC |
 | `--quant_species` | `''` | Species id for a run whose scion, rootstock, ENA organism, and study species are all unknown |
-| `--salmon_decoys` | `true` | Append each species' `*.genome.fna` to its Salmon index as decoys |
+| `--eagle_rc` | `''` | Path to a built `eagle-rc`. Empty builds it once from `--eagle_commit` into `14_expression/tools/` |
 
 Database paths and any of the options above can be set in `conf/server.config.example`. The matching flags are `--eggnog_data_dir`, `--interproscan_dir`, `--signalp_bin`, `--deeptmhmm_bin`, `--busco_download_path`, and `--usalign_bin`.
 
@@ -533,7 +535,8 @@ GraftingGeneFamilies/
 │   ├── species.yaml                 # Species, URLs, accessions, BUSCO lineage
 │   ├── local_genomes.example.yaml   # Copy to local_genomes.yaml for files on this machine
 │   ├── environment.yml              # Conda dependencies
-│   ├── expression.yml               # Salmon, FastQC, and MultiQC for the expression workflow
+│   ├── expression.yml               # STAR, featureCounts, samtools, FastQC, and MultiQC for the expression workflow
+│   ├── eagle.yml                    # htslib and a compiler; eagle-rc is built here for heterograft reads
 │   ├── wgcna.yml                    # R and WGCNA for studies with enough samples
 │   ├── hyphy.yml                    # Optional standalone HyPhy env; the pipeline uses environment.yml
 │   ├── server.config.example       # Database paths and run options, loaded by nextflow.config
@@ -552,7 +555,6 @@ GraftingGeneFamilies/
 │   ├── genes_of_interest.txt        # Gene list the pipeline reads
 │   ├── genes_of_interest_11-09-2026.tsv
 │   ├── genes_of_interest_12-12-2026.txt   # 65 Arabidopsis genes, symbol (AGI)
-│   ├── candidate_genes_12-12-2026.csv     # AGI,symbol source for that list
 │   ├── candidate_cds.example.fna    # WOX13, GH9B3, VND7, and PAT1
 │   ├── grafting_candidates.txt      # Your GOI list on the server
 │   ├── graft_outcomes.example.tsv

@@ -24,9 +24,9 @@ Folding is a separate GPU workflow. Structure comparison on CPU reports RMSD, am
 |------|----------------|
 | Study plan | Writes which catalog rows can be tested with the current species and genes |
 | Download | Optional. Follows a GEO series to its BioProject and fetches FASTQ from ENA. A URL is tried as https, then http, then ftp, and a partial file is continued. miRNA, ChIP, and whole-genome libraries are skipped. NGDC accessions are recorded and not fetched |
-| Read QC | FastQC and MultiQC on the downloaded FASTQs. The navigation label is Read QC. Salmon mapping rate is included when quantification ran |
-| Sample sheet | The generated manifest leaves control class, side, time, scion, and rootstock blank until someone sets the class. Scion and rootstock also choose the Salmon index |
-| Salmon | Optional. One decoy-aware index per species set; a heterograft uses both partners' transcripts and becomes one count column per species. Transcript and candidate gene names both come from the GFF3, so counts and characterized genes share one locus id. Sums `NumReads` by locus. TPM is not the input to the count model |
+| Read QC | FastQC and MultiQC on the downloaded FASTQs. The navigation label is Read QC. STAR's uniquely mapped percent and the featureCounts assigned reads are included when quantification ran |
+| Sample sheet | The generated manifest leaves control class, side, time, scion, and rootstock blank until someone sets the class. Scion and rootstock also choose the genomes each run is aligned to |
+| Quantification | Optional. STAR aligns every run to the genome of each partner, and featureCounts counts uniquely mapped reads on the GFF3 exons. A heterograft's reads are assigned to a partner with EAGLE-RC and become one count column per species, so homografts and heterografts are counted the same way. Gene names for counts and candidates both come from the GFF3, so they share one locus id |
 | Heatmap | One panel per experiment. Color is log2(CPM + 1), scaled inside that panel. A dot is a locus missing from the count matrix |
 | Differential expression | Runs only after control class is filled. Each contrast the sheet can support is tested on its own. The test is a Welch screen of the characterized loci, not a DESeq2 or edgeR model |
 | Spearman | Correlation neighborhood of each characterized gene. An edge is kept at absolute correlation of at least 0.7 with at least 6 samples. A neighborhood is a connected component of that graph. It is not a WGCNA module. The navigation label is Spearman |
@@ -35,7 +35,7 @@ Folding is a separate GPU workflow. Structure comparison on CPU reports RMSD, am
 
 `candidates.html` reads `expression_summary.tsv` when the structure-comparison page is already in the output directory. A family row can then show the strongest contrast, the Spearman neighborhood, and the promoter counts next to the sequence and structure columns.
 
-A heterograft whose `scion` and `rootstock` name two configured species is quantified against both transcriptomes, with both genomes as decoys. `salmon_qc.tsv` lists the reads assigned to each partner.
+A heterograft whose `scion` and `rootstock` name two configured species is aligned to both genomes. `quant_qc.tsv` lists the reads assigned to each partner and the ambiguous fraction. Same-genus pairs, where the partners differ mainly by SNPs, need an anchor genome with a SNP-substituted copy; that path is planned and not yet in the workflow.
 
 ## How to read a result
 

@@ -5,9 +5,12 @@ channels:
   - defaults
 dependencies:
   - python=3.11
-  # Quantification and read QC for workflows/expression.nf. The main grafting
-  # environment is unchanged. Salmon writes estimated counts; the count model
-  # does not use TPM. FastQC and MultiQC summarize the downloaded reads.
-  - salmon>=1.10
+  # Genome alignment and read QC for workflows/expression.nf. The main grafting
+  # environment is unchanged. STAR aligns each run to the genome of each
+  # partner, featureCounts counts reads per gene from that species' GFF3, and
+  # FastQC and MultiQC summarize the downloaded reads and the alignments.
+  - star>=2.7.10
+  - subread>=2.0.3
+  - samtools>=1.17
   - fastqc>=0.12
   - multiqc>=1.21
