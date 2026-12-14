@@ -1147,7 +1147,7 @@ def parse_deeptmhmm(path: str | Path | None) -> dict[str, list[Domain]]:
 
 def _topology_domains(topology: str) -> list[Domain]:
     compact = re.sub(r"\s+", "", topology)
-    if re.fullmatch(r"[SIOMsiom]+", compact or "") and len(compact) >= 4:
+    if re.fullmatch(r"[SIOMBPsiombp]+", compact or "") and len(compact) >= 4:
         domains = []
         for match in re.finditer(r"S+", compact, re.IGNORECASE):
             domains.append(Domain("SignalP", "Signal peptide", match.start() + 1, match.end(), "signal"))

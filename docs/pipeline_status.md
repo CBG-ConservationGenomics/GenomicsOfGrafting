@@ -44,12 +44,11 @@ A heterograft whose `scion` and `rootstock` name two configured species is align
 - An expression heatmap is within one experiment. Panels do not share a color scale.
 - An expression contrast appears only when both classes were filled and each side has at least two samples.
 - The Spearman drawing and the WGCNA drawing are different graphs. One is a correlation neighborhood. The other is a WGCNA module.
-- DeepTMHMM writes a header-only table when BioLib does not run, and that file is reused on the next resume.
+- DeepTMHMM runs on BioLib from its own conda environment (`conf/deeptmhmm.yml`). The step fails, after two retries, when BioLib cannot be reached or returns no topologies, and a header-only table from an earlier run is not reused.
 
 ## Still separate from the current outputs
 
 These would change the kind of claim the project can make. None of them is required for the pages that exist now.
 
 1. A count model matched to a curated design, such as DESeq2 or edgeR, with the same contrasts kept separate.
-2. BioLib in the conda environment, so a missing DeepTMHMM topology file fails the step instead of being reused.
-3. A pass over structure comparisons whose model directory has an alignment and no coordinate file, and a check that the TM-score is stored for the intended chain order.
+2. A pass over structure comparisons whose model directory has an alignment and no coordinate file, and a check that the TM-score is stored for the intended chain order.

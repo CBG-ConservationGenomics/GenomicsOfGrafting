@@ -63,7 +63,7 @@ Produce:
 - Finish a production run on `curie` with `-resume` through the curated report
 - The loaded config uses `data/graft_outcomes.example.tsv`. Point `graft_matrix` at `data/graft_outcomes_11-09-2026.tsv` for a run that should use the dated outcomes table
 - Set `--busco_download_path` when BUSCO should use the shared lineage cache
-- Confirm DeepTMHMM / BioLib on the server
+- Confirm the compute nodes reach biolib.com, where DeepTMHMM runs
 - Check CDS completeness for Sly, Nbe, Ath, and Cpe from the QC reports
 - AlphaFold: on the GPU box, run `workflows/alphafold.nf`. It uses a local `colabfold_batch` or pulls the ColabFold image. Tune `conf/gpu.config` for the queue
 - Optional: ChimeraX/PyMOL scripts for structure differences
@@ -536,6 +536,7 @@ GraftingGeneFamilies/
 │   ├── local_genomes.example.yaml   # Copy to local_genomes.yaml for files on this machine
 │   ├── environment.yml              # Conda dependencies
 │   ├── expression.yml               # STAR, featureCounts, samtools, FastQC, and MultiQC for the expression workflow
+│   ├── deeptmhmm.yml                # pybiolib client for DeepTMHMM on BioLib
 │   ├── eagle.yml                    # htslib and a compiler; eagle-rc is built here for heterograft reads
 │   ├── wgcna.yml                    # R and WGCNA for studies with enough samples
 │   ├── hyphy.yml                    # Optional standalone HyPhy env; the pipeline uses environment.yml
@@ -582,7 +583,7 @@ GraftingGeneFamilies/
 | InterProScan | `--interproscan_dir` |
 | SignalP 6 | Licensed binary; `--signalp_bin` |
 | BUSCO lineages | Prefer shared `--busco_download_path` |
-| DeepTMHMM | BioLib or local install |
+| DeepTMHMM | Runs on BioLib through `pybiolib` from `conf/deeptmhmm.yml`, so the annotation node needs internet. `--deeptmhmm_bin` names a local DeepTMHMM command that takes `--fasta` and `--output-dir` instead. The step fails when no topologies come back |
 | ColabFold | GPU server. A host `colabfold_batch` is used when it is installed. Otherwise `workflows/alphafold.nf` pulls `ghcr.io/sokrypton/colabfold:1.6.0-cuda12` with Docker or Singularity/Apptainer and stores weights in `colabfold_cache` |
 | PCOC / CSUBST | Pulled during the convergence step (`carinerey/pcoc` and the CSUBST Biocontainer) when Docker or Singularity/Apptainer is available. The summary records a failed row if the pull cannot run |
 | USalign | TM-score in structure comparison. Installed by `conf/environment.yml` (`-profile conda`) |

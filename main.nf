@@ -234,6 +234,25 @@ def nonempty(path) {
     return (f.exists() && f.size() > 0) ? f : null
 }
 
+def withRows(path) {
+    if (!path) {
+        return null
+    }
+    def reader = java.nio.file.Files.newBufferedReader(path)
+    try {
+        reader.readLine()
+        def line
+        while ((line = reader.readLine()) != null) {
+            if (line.trim()) {
+                return path
+            }
+        }
+        return null
+    } finally {
+        reader.close()
+    }
+}
+
 def firstLine(path) {
     def reader = java.nio.file.Files.newBufferedReader(path)
     try {
@@ -1030,7 +1049,7 @@ workflow {
     def eggnogPrior = params.run_eggnog ? published("${params.outdir}/10_annotation/eggnog/eggnog.emapper.annotations") : null
     def ipsPrior = params.run_interproscan ? published("${params.outdir}/10_annotation/interproscan/interproscan.tsv") : null
     def signalpPrior = params.run_signalp ? published("${params.outdir}/10_annotation/signalp/signalp.tsv") : null
-    def tmPrior = params.run_deeptmhmm ? published("${params.outdir}/10_annotation/deeptmhmm/deeptmhmm.tsv") : null
+    def tmPrior = params.run_deeptmhmm ? withRows(published("${params.outdir}/10_annotation/deeptmhmm/deeptmhmm.tsv")) : null
     if (!proteinsPrior && (eggnogPrior || ipsPrior || signalpPrior || tmPrior)) {
         log.warn "Annotations will be run again because the selected proteins are being extracted again"
         eggnogPrior = null

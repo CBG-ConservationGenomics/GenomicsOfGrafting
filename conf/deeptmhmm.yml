@@ -1,0 +1,11 @@
+name: grafting-deeptmhmm
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.11
+  - pip
+  # DeepTMHMM runs on BioLib's servers through the biolib client, so the
+  # annotation task needs internet access. Set BIOLIB_TOKEN to use an account.
+  - pip:
+      - pybiolib>=1.2
