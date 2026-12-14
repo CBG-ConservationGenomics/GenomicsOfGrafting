@@ -203,7 +203,8 @@ process RESOLVE_EXPRESSION_RUNS {
 process DOWNLOAD_EXPRESSION_READS {
     tag "${study_id} ${run_accession}"
     label 'process_medium'
-    maxForks 4
+    // ENA often stalls when several multi-GB transfers share one node.
+    maxForks 2
     publishDir "${params.outdir}/14_expression/reads", mode: 'copy', pattern: "*/*"
 
     input:

@@ -320,11 +320,25 @@ class RunResolutionTest(unittest.TestCase):
             fresh = expression_runs.curl_download_args("https://ftp.sra.ebi.ac.uk/vol1/SRR6312353_1.fastq.gz", partial, False)
         self.assertEqual(resumed[resumed.index("-C") + 1], "-")
         self.assertNotIn("-C", fresh)
-        self.assertEqual(resumed[:10], fresh[:10])
+        self.assertEqual(resumed[:11], fresh[:11])
         self.assertEqual(
-            fresh[:10],
-            ["curl", "-4", "-L", "--fail", "--retry", "3", "--retry-delay", "5", "--connect-timeout", "20"],
+            fresh[:11],
+            [
+                "curl",
+                "-4",
+                "-L",
+                "--fail",
+                "--retry",
+                "3",
+                "--retry-all-errors",
+                "--retry-delay",
+                "5",
+                "--connect-timeout",
+                "20",
+            ],
         )
+        self.assertEqual(fresh[fresh.index("--speed-time") + 1], "120")
+        self.assertIn("--progress-meter", fresh)
 
     def test_download_retries_one_url_and_keeps_the_partial(self) -> None:
         calls = []

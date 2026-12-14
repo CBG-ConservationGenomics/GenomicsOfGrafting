@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import subprocess
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -343,10 +344,18 @@ def curl_download_args(url: str, target: Path, resume: bool) -> list[str]:
         "--fail",
         "--retry",
         "3",
+        "--retry-all-errors",
         "--retry-delay",
         "5",
         "--connect-timeout",
         "20",
+        # A transfer below 1 kB/s for 2 minutes is stalled; abort it so the next attempt resumes.
+        "--speed-limit",
+        "1000",
+        "--speed-time",
+        "120",
+        # Progress goes to stderr so .command.log shows the transfer is alive.
+        "--progress-meter",
     ]
     if resume:
         command.extend(["-C", "-"])
@@ -370,22 +379,19 @@ def download_fastqs(field: str, dest: str) -> None:
             for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
                 # Keep a non-empty partial so this attempt continues with -C -.
                 resume = prepare_partial(target)
-                result = subprocess.run(
-                    curl_download_args(candidate, target, resume),
-                    capture_output=True,
-                    text=True,
-                )
+                start = target.stat().st_size if target.is_file() else 0
+                print(f"[download] {name}: {candidate} attempt {attempt}, from byte {start}", file=sys.stderr, flush=True)
+                # Leave stderr on the terminal so Nextflow's .command.log shows curl's progress.
+                result = subprocess.run(curl_download_args(candidate, target, resume))
                 if result.returncode == 0 and resumable_partial(target):
+                    print(f"[download] {name}: done, {target.stat().st_size} bytes", file=sys.stderr, flush=True)
                     saved.append(candidate)
                     downloaded = True
                     break
                 # Drop only a zero-byte or corrupt leftover. A partial gzip stays
                 # for the next attempt of this URL, then for the next scheme.
                 prepare_partial(target)
-                detail = (result.stderr or "").strip().splitlines()
-                errors.append(
-                    f"{candidate}: {detail[-1] if detail else 'exit ' + str(result.returncode)}"
-                )
+                errors.append(f"{candidate}: exit {result.returncode}")
                 if attempt < DOWNLOAD_ATTEMPTS:
                     time.sleep(DOWNLOAD_PAUSE_SECONDS)
             if downloaded:
