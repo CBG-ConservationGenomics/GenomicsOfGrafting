@@ -862,6 +862,7 @@ process WGCNA_EXPRESSION {
     """
     set -euo pipefail
     # Interactive Cytoscape.js module view with PNG/GraphML export, GFF3 annotations, GO enrichment, and eigengene plots.
+    # R also saves each block's gene dendrogram with Dynamic Tree Cut and merged colors for the dendrogram figure.
     python3 ${py} prepare \\
         --counts ${counts} \\
         --samples ${samples} \\

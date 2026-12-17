@@ -1175,6 +1175,56 @@ class WgcnaGateTest(unittest.TestCase):
         self.assertIn(expression_wgcna.WAIT_NOTE, text)
         self.assertIn(expression_wgcna.ONE_CLASS_NOTE, text)
         self.assertIn("pickSoftThreshold", text)
+        self.assertIn("dendrogram_leaves.tsv", text)
+        self.assertIn("unmergedColors", text)
+
+    def test_dendrogram_and_tree_cut_colors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            group = Path(tmp) / "melnyk2018__Ath"
+            group.mkdir()
+            common.write_tsv(
+                group / "meta.tsv",
+                [{"study_id": "melnyk2018", "species_id": "Ath", "n_samples": "16", "n_genes": "4"}],
+                ("study_id", "species_id", "n_samples", "n_genes"),
+            )
+            common.write_tsv(
+                group / "dendrogram.tsv",
+                [
+                    {"block": "1", "step": "1", "left": "-1", "right": "-2", "height": "0.1"},
+                    {"block": "1", "step": "2", "left": "-3", "right": "-4", "height": "0.2"},
+                    {"block": "1", "step": "3", "left": "1", "right": "2", "height": "0.9"},
+                ],
+                ("block", "step", "left", "right", "height"),
+            )
+            leaves = []
+            for leaf, (dyn, mer, hexd, hexm) in enumerate(
+                [("turquoise", "turquoise", "#40E0D0", "#40E0D0"), ("blue", "turquoise", "#0000FF", "#40E0D0"),
+                 ("brown", "brown", "#A52A2A", "#A52A2A"), ("grey", "grey", "#BEBEBE", "#BEBEBE")],
+                start=1,
+            ):
+                leaves.append({"block": "1", "leaf": str(leaf), "gene_id": f"G{leaf}", "position": str(leaf),
+                               "dynamic": dyn, "merged": mer, "dynamic_hex": hexd, "merged_hex": hexm})
+            common.write_tsv(group / "dendrogram_leaves.tsv", leaves,
+                             ("block", "leaf", "gene_id", "position", "dynamic", "merged", "dynamic_hex", "merged_hex"))
+            dendros = expression_wgcna.load_dendrograms(tmp)
+        block = dendros[("melnyk2018", "Ath")][0]
+        svg = expression_wgcna.dendrogram_svg(block)
+        import re as _re
+        path = _re.search(r'<path d="([^"]*)"', svg).group(1)
+        self.assertEqual(path.count("M"), 3)
+        self.assertIn("Dynamic Tree Cut", svg)
+        self.assertIn("Merged dynamic", svg)
+        # Merged bar joins leaves 1-2 into one turquoise run; dynamic keeps them apart.
+        self.assertIn("<title>turquoise: 2 genes</title>", svg)
+        self.assertIn("<title>blue: 1 genes</title>", svg)
+        groups = [{"study_id": "melnyk2018", "species_id": "Ath", "n_samples": "16", "min_samples": "15",
+                   "n_genes": "4", "status": "run", "reason": ""}]
+        html = expression_wgcna._dendrogram_html(groups, dendros, {})
+        self.assertIn("Gene dendrogram and module colors", html)
+        self.assertIn("Dynamic Tree Cut found 3 modules", html)
+        self.assertIn("left 2.", html)
+        waiting = expression_wgcna._dendrogram_html(groups, {}, {})
+        self.assertIn("written on the next WGCNA run", waiting)
 
     def test_annotations_go_enrichment_and_eigengene_profile(self) -> None:
         from gff_genes import gene_annotations_from_gff

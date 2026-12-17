@@ -523,6 +523,180 @@ def _number(value: str, digits: int = 3) -> str:
     return f"{number:.{digits}f}"
 
 
+def load_dendrograms(results_dir: str) -> dict[tuple[str, str], list[dict]]:
+    """Per (study_id, species_id): blocks of {merge, heights, leaves} written by expression_wgcna.R."""
+    found: dict[tuple[str, str], list[dict]] = {}
+    for directory in _result_dirs(Path(results_dir)):
+        merges = read_tsv(directory / "dendrogram.tsv")
+        leaves = read_tsv(directory / "dendrogram_leaves.tsv")
+        if not merges or not leaves:
+            continue
+        meta = _one(directory / "meta.tsv")
+        key = (meta.get("study_id") or "", meta.get("species_id") or "")
+        blocks: dict[str, dict] = {}
+        for row in merges:
+            block = blocks.setdefault(row.get("block") or "1", {"merge": [], "leaves": []})
+            try:
+                block["merge"].append((int(row["step"]), int(row["left"]), int(row["right"]), float(row["height"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+        for row in leaves:
+            block = blocks.setdefault(row.get("block") or "1", {"merge": [], "leaves": []})
+            try:
+                leaf, position = int(row["leaf"]), int(row["position"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            block["leaves"].append(
+                {
+                    "leaf": leaf,
+                    "position": position,
+                    "gene_id": row.get("gene_id") or "",
+                    "dynamic": row.get("dynamic") or "",
+                    "merged": row.get("merged") or "",
+                    "dynamic_hex": row.get("dynamic_hex") or "#999999",
+                    "merged_hex": row.get("merged_hex") or "#999999",
+                }
+            )
+        ordered = []
+        for name in sorted(blocks, key=lambda b: int(b) if b.isdigit() else 0):
+            block = blocks[name]
+            block["merge"].sort()
+            if len(block["leaves"]) >= 2 and len(block["merge"]) == len(block["leaves"]) - 1:
+                ordered.append({"block": name, "merge": block["merge"], "leaves": block["leaves"]})
+        if ordered:
+            found[key] = ordered
+    return found
+
+
+def _color_runs(leaves: list[dict], field: str) -> list[tuple[int, int, str, str]]:
+    """(first position, last position, hex, module) runs along the dendrogram order."""
+    ordered = sorted(leaves, key=lambda leaf: leaf["position"])
+    runs: list[tuple[int, int, str, str]] = []
+    for leaf in ordered:
+        color, name = leaf[f"{field}_hex"], leaf[field]
+        if runs and runs[-1][2] == color:
+            runs[-1] = (runs[-1][0], leaf["position"], color, name)
+        else:
+            runs.append((leaf["position"], leaf["position"], color, name))
+    return runs
+
+
+def dendrogram_svg(block: dict, width: int = 1000, tree_height: int = 300) -> str:
+    """WGCNA-style gene dendrogram (1 - TOM) above Dynamic Tree Cut and merged module color bars."""
+    merge = block["merge"]
+    leaves = block["leaves"]
+    n = len(leaves)
+    left_pad, right_pad, top_pad = 128, 12, 14
+    plot_w = width - left_pad - right_pad
+    bar_h, bar_gap = 22, 6
+    heights = [h for _s, _l, _r, h in merge]
+    h_min, h_max = min(heights), max(heights)
+    span = (h_max - h_min) or 1.0
+    hang = 0.03 * span
+    low = h_min - hang
+
+    def y_of(value: float) -> float:
+        return top_pad + (h_max - value) / (h_max - low) * tree_height
+
+    def x_of(position: float) -> float:
+        return left_pad + (position - 0.5) / n * plot_w
+
+    leaf_x = {leaf["leaf"]: x_of(leaf["position"]) for leaf in leaves}
+    node_x: dict[int, float] = {}
+    node_h: dict[int, float] = {}
+    parts: list[str] = []
+    for step, left, right, height in merge:
+        ends = []
+        for child in (left, right):
+            if child < 0:
+                ends.append((leaf_x.get(-child, left_pad), height - hang))
+            else:
+                ends.append((node_x.get(child, left_pad), node_h.get(child, height)))
+        (xl, hl), (xr, hr) = ends
+        node_x[step] = (xl + xr) / 2.0
+        node_h[step] = height
+        top = y_of(height)
+        parts.append(f"M{xl:.1f} {y_of(hl):.1f}V{top:.1f}H{xr:.1f}V{y_of(hr):.1f}")
+    stroke = 0.35 if n > 2000 else (0.6 if n > 300 else 1.0)
+    svg = [
+        f'<svg class="wgcna-dendro" viewBox="0 0 {width} {top_pad + tree_height + 2 * (bar_h + bar_gap) + 34}" '
+        f'role="img" aria-label="Gene dendrogram and module colors, block {esc(block["block"])}">'
+        f'<path d="{"".join(parts)}" fill="none" stroke="#1c1915" stroke-width="{stroke}"/>'
+    ]
+    for i in range(5):
+        value = low + (h_max - low) * i / 4
+        y = y_of(value)
+        svg.append(
+            f'<line x1="{left_pad - 6}" y1="{y:.1f}" x2="{left_pad - 2}" y2="{y:.1f}" stroke="#5e584e"/>'
+            f'<text x="{left_pad - 9}" y="{y + 3:.1f}" text-anchor="end" font-size="10" fill="#5e584e">{value:.2f}</text>'
+        )
+    svg.append(
+        f'<line x1="{left_pad - 2}" y1="{top_pad}" x2="{left_pad - 2}" y2="{top_pad + tree_height}" stroke="#5e584e"/>'
+        f'<text transform="translate(16 {top_pad + tree_height / 2:.0f}) rotate(-90)" text-anchor="middle" '
+        'font-size="11" fill="#5e584e">Height (1 − TOM)</text>'
+    )
+    y = top_pad + tree_height + bar_gap
+    for field, label in (("dynamic", "Dynamic Tree Cut"), ("merged", "Merged dynamic")):
+        svg.append(
+            f'<text x="{left_pad - 8}" y="{y + bar_h / 2 + 4:.1f}" text-anchor="end" font-size="11" fill="#1c1915">{label}</text>'
+        )
+        half = plot_w / n / 2
+        for first, last, color, name in _color_runs(leaves, field):
+            x0 = x_of(first) - half
+            x1 = x_of(last) + half
+            svg.append(
+                f'<rect x="{x0:.1f}" y="{y}" width="{max(0.4, x1 - x0):.1f}" height="{bar_h}" fill="{esc(color)}">'
+                f"<title>{esc(name)}: {last - first + 1} genes</title></rect>"
+            )
+        svg.append(
+            f'<rect x="{left_pad}" y="{y}" width="{plot_w}" height="{bar_h}" fill="none" stroke="rgba(0,0,0,0.25)"/>'
+        )
+        y += bar_h + bar_gap
+    svg.append("</svg>")
+    return "".join(svg)
+
+
+def _dendrogram_html(
+    groups: list[dict],
+    dendrograms: dict[tuple[str, str], list[dict]] | None,
+    plan_by: dict[str, dict],
+) -> str:
+    ran = [(g.get("study_id") or "", g.get("species_id") or "") for g in groups if g.get("status") == "run"]
+    if not ran:
+        return ""
+    dendrograms = dendrograms or {}
+    figures = []
+    for key in ran:
+        blocks = dendrograms.get(key) or []
+        if not blocks:
+            figures.append(
+                f"<h3>{_study_label(key[0], plan_by)} · {esc(key[1])}</h3>"
+                '<p class="note">No dendrogram was saved for this run. It is written on the next WGCNA run.</p>'
+            )
+            continue
+        for block in blocks:
+            leaves = block["leaves"]
+            dynamic = len({leaf["dynamic"] for leaf in leaves if leaf["dynamic"] not in UNASSIGNED_MODULES})
+            merged = len({leaf["merged"] for leaf in leaves if leaf["merged"] not in UNASSIGNED_MODULES})
+            block_note = f" · block {esc(block['block'])} of {len(blocks)}" if len(blocks) > 1 else ""
+            figures.append(
+                f"<h3>{_study_label(key[0], plan_by)} · {esc(key[1])}{block_note}</h3>"
+                f'<p class="note">{len(leaves):,} genes. Dynamic Tree Cut found {dynamic} modules; merging modules whose '
+                f"eigengenes correlate above 0.75 (mergeCutHeight 0.25) left {merged}. Grey is unassigned.</p>"
+                f'<div class="scroller">{dendrogram_svg(block)}</div>'
+            )
+    return (
+        '<section class="panel"><h2>Gene dendrogram and module colors</h2>'
+        '<p class="note">Average-linkage clustering of genes on 1 − TOM (signed). The upper bar is the Dynamic Tree Cut '
+        "result; the lower bar is the modules after merging similar eigengenes, which are the modules used on this page. "
+        "WGCNA splits large gene sets into blocks; each block has its own tree. Hover a color for the module ID and size.</p>"
+        "<style>.wgcna-dendro { width: 100%; min-width: 720px; height: auto; display: block; }"
+        ".wgcna-dendro text { font-family: \"Avenir Next\", \"Segoe UI\", sans-serif; }</style>"
+        + "".join(figures)
+        + "</section>"
+    )
+
+
 def _study_label(study_id: str, plan_by: dict[str, dict]) -> str:
     citation = (plan_by.get(study_id, {}).get("citation") or "").strip()
     if citation and citation != study_id:
@@ -1485,6 +1659,7 @@ def render(
     samples: list[dict] | None = None,
     annotations: dict[str, dict[str, dict]] | None = None,
     enrichment: list[dict] | None = None,
+    dendrograms: dict[tuple[str, str], list[dict]] | None = None,
 ) -> str:
     cutoff = groups[0]["min_samples"] if groups else str(DEFAULT_MIN_SAMPLES)
     plan_by = {row.get("study_id") or "": row for row in plan}
@@ -1624,7 +1799,7 @@ def render(
         drawing = _module_drawing(
             modules, links or [], power_rows, targets, plan, eigengenes, samples, annotations, enrichment
         )
-        body = style + stats + studies + overview_html + drawing + genes + classes
+        body = style + stats + studies + overview_html + _dendrogram_html(groups, dendrograms, plan_by) + drawing + genes + classes
     return page(
         "WGCNA",
         "WGCNA",
@@ -1678,6 +1853,7 @@ def main() -> None:
         render(
             groups, modules, power_rows, traits, targets, plan, links,
             eigengenes=eigengenes, samples=samples, annotations=annotations, enrichment=enrichment,
+            dendrograms=load_dendrograms(args.results),
         ),
         args.report_dir,
     )

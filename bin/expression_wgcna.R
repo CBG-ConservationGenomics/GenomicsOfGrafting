@@ -168,6 +168,58 @@ write_tsv(
   )
 )
 
+# Gene dendrogram per block with the Dynamic Tree Cut and merged module colors,
+# so the report can draw the WGCNA dendrogram-and-colors figure.
+col_hex <- function(x) {
+  x <- as.character(x)
+  x[is.na(x) | !nzchar(x)] <- "grey"
+  vapply(x, function(one) {
+    tryCatch(grDevices::rgb(t(grDevices::col2rgb(one)), maxColorValue = 255), error = function(e) "#999999")
+  }, character(1), USE.NAMES = FALSE)
+}
+dendro_written <- tryCatch({
+  unmerged <- net$unmergedColors
+  if (is.null(unmerged)) unmerged <- colors
+  unmerged <- as.character(unmerged)
+  merged_all <- as.character(colors)
+  merge_frames <- list()
+  leaf_frames <- list()
+  for (b in seq_along(net$dendrograms)) {
+    tree <- net$dendrograms[[b]]
+    idx <- net$blockGenes[[b]]
+    if (is.null(tree) || length(idx) < 2L || length(tree$order) != length(idx)) {
+      next
+    }
+    merge_frames[[length(merge_frames) + 1L]] <- data.frame(
+      block = b,
+      step = seq_len(nrow(tree$merge)),
+      left = tree$merge[, 1],
+      right = tree$merge[, 2],
+      height = vapply(tree$height, num, character(1)),
+      stringsAsFactors = FALSE
+    )
+    leaf_frames[[length(leaf_frames) + 1L]] <- data.frame(
+      block = b,
+      leaf = seq_along(idx),
+      gene_id = colnames(datExpr)[idx],
+      position = match(seq_along(idx), tree$order),
+      dynamic = unmerged[idx],
+      merged = merged_all[idx],
+      dynamic_hex = col_hex(unmerged[idx]),
+      merged_hex = col_hex(merged_all[idx]),
+      stringsAsFactors = FALSE
+    )
+  }
+  if (length(merge_frames) > 0L) {
+    write_tsv(file.path(input, "dendrogram.tsv"), do.call(rbind, merge_frames))
+    write_tsv(file.path(input, "dendrogram_leaves.tsv"), do.call(rbind, leaf_frames))
+  }
+  TRUE
+}, error = function(e) {
+  message("[wgcna] dendrogram export skipped: ", conditionMessage(e))
+  FALSE
+})
+
 me <- net$MEs
 eigen_sample <- character(0)
 eigen_module <- character(0)
