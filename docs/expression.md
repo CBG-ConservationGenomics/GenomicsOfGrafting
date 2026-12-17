@@ -165,6 +165,24 @@ The expression workflow scans every such pair. A characterized gene is matched t
 
 The scan takes 1,500 bp upstream of the gene (`--expression_upstream`) on the transcribed strand. It counts AuxRE (`TGTCTC`), W-box (`TTGACC`), G-box (`CACGTG`), and GCC-box (`GCCGCC`) on both strands. A position written `12-` is on the opposite strand of the oriented promoter.
 
+### De novo motifs (MEME)
+
+MEME looks for motifs nobody named in advance. It runs on two kinds of promoter sets from the same 1,500 bp windows:
+
+- `candidates_<species>` holds the promoters of every characterized gene in that species.
+- `<study>_<species>_<module>` holds a WGCNA module that contains a characterized gene. It uses the top `--meme_max_seqs` genes by kME (default 50), and the characterized genes are always included.
+
+Sets with fewer than `--meme_min_seqs` promoters (default 6) are skipped, and at most `--meme_max_sets` run (default 12, candidate sets first). Each run uses `meme -dna -revcomp -mod zoops -nmotifs 3 -minw 6 -maxw 15` against a second-order background built by `fasta-get-markov` from 2,000 random promoters of the same species. That background keeps ordinary AT-rich promoter sequence from being reported as a motif. Pass a MEME-format database (for example JASPAR plants) with `--meme_db` and Tomtom names each motif by its closest known match. `--meme_db` takes one file or a folder; the MEME-format files in a folder are merged with `meme2meme`. The `hpc` profile points it at `/home/general/Databases/motifs/JASPAR_CORE/`, and a path without motifs only drops the names. `--run_meme false` turns the step off.
+
+| Output | Contents |
+| --- | --- |
+| `14_expression/promoter_motifs.html` (copied to `15_curated`) | One sequence logo in bits per motif, grouped by promoter set, with the E-value, sites found out of promoters searched, the closest database match, and which characterized genes carry a site. The four named elements follow in a table. |
+| `14_expression/promoter_meme/promoter_meme_motifs.tsv` | Set, motif, consensus, width, sites, E-value, and the Tomtom match. |
+| `14_expression/promoter_meme/promoter_meme_sites.tsv` | Every site: gene, strand, start in the oriented promoter, p-value, site sequence, and whether the gene is characterized. |
+| `14_expression/promoter_meme/meme_out/<set>/` | The original MEME output, including `meme.html`. |
+
+A motif with E-value above 0.05 is labeled "not significant at 0.05" and should be read as a weak signal.
+
 ## Summary
 
 `14_expression/expression_summary.tsv` has one row per characterized gene. It records how many catalog studies are ready for that species, the contrast with the smallest adjusted p-value, the Spearman neighborhood, and the promoter motifs. Columns stay empty when that analysis was not given an input.

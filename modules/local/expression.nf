@@ -171,6 +171,103 @@ process SCAN_PROMOTERS {
     """
 }
 
+process MEME_PROMOTERS {
+    label 'process_high'
+    conda "${workflow.projectDir}/../conf/meme.yml"
+    publishDir "${params.outdir}/14_expression/promoter_meme", mode: 'copy', pattern: "{promoter_meme_*.tsv,sets.tsv,meme_out/**,tomtom/**}"
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "promoter_motifs.html"
+
+    input:
+    path targets, stageAs: 'in/targets.tsv'
+    path genomes, stageAs: 'genome/*'
+    path gffs, stageAs: 'gff/*'
+    path modules, stageAs: 'in/wgcna_modules.tsv'
+    path plan, stageAs: 'in/plan.tsv'
+    path known, stageAs: 'in/promoter_motifs.tsv'
+    path motif_db, stageAs: 'db/*'
+
+    output:
+    path "promoter_meme_*.tsv", emit: tables
+    path "promoter_motifs.html", emit: html
+    path "sets.tsv", optional: true
+    path "meme_out/**", optional: true
+    path "tomtom/**", optional: true
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_meme.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_meme.py")
+    }
+    def outdirText = params.outdir.toString()
+    def reportDir = outdirText.startsWith("/")
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
+    """
+    set -euo pipefail
+    # MEME on candidate and WGCNA-module promoter sets, drawn as sequence logos; Tomtom names motifs when a database is given.
+    python3 ${py} prepare \\
+        --targets in/targets.tsv \\
+        --genome genome/* \\
+        --gff gff/* \\
+        --modules in/wgcna_modules.tsv \\
+        --plan in/plan.tsv \\
+        --upstream ${params.expression_upstream} \\
+        --max-seqs ${params.meme_max_seqs} \\
+        --min-seqs ${params.meme_min_seqs} \\
+        --max-sets ${params.meme_max_sets} \\
+        --out-dir .
+
+    for bg in sets/background_*.fa; do
+        if [[ -s "\$bg" ]]; then
+            fasta-get-markov -m 2 -dna "\$bg" "\${bg%.fa}.markov" >/dev/null 2>&1 || rm -f "\${bg%.fa}.markov"
+        fi
+    done
+    db=""
+    dbs=()
+    for f in db/*; do
+        if [[ -s "\$f" ]] && grep -q '^MOTIF' "\$f"; then dbs+=("\$f"); fi
+    done
+    if (( \${#dbs[@]} == 1 )); then
+        db="\${dbs[0]}"
+    elif (( \${#dbs[@]} > 1 )); then
+        meme2meme "\${dbs[@]}" > motif_db.meme && db=motif_db.meme
+    fi
+
+    run_one() {
+        set_id="\$1"; fasta="\$2"; bg="\$3"
+        bfile=""
+        [[ -s "\${bg%.fa}.markov" ]] && bfile="-bfile \${bg%.fa}.markov"
+        meme "\$fasta" -dna -revcomp -mod zoops -nmotifs ${params.meme_nmotifs} \\
+            -minw ${params.meme_minw} -maxw ${params.meme_maxw} \$bfile \\
+            -oc "meme_out/\$set_id" -nostatus > "meme_out/\$set_id.log" 2>&1 \\
+            || echo "[meme] \$set_id failed; see meme_out/\$set_id.log" >&2
+        if [[ -n "\$db" && -s "meme_out/\$set_id/meme.txt" ]]; then
+            tomtom -no-ssc -oc "tomtom/\$set_id" -min-overlap 5 -dist pearson -evalue -thresh 10 \\
+                "meme_out/\$set_id/meme.txt" "\$db" > /dev/null 2>&1 || true
+        fi
+    }
+    export -f run_one
+    export db
+    mkdir -p meme_out tomtom
+    if [[ -s sets.tsv ]]; then
+        tail -n +2 sets.tsv | awk -F'\\t' '{print \$1"\\t"\$9"\\t"\$10}' \\
+            | xargs -P ${task.cpus} -L 1 bash -c 'run_one "\$0" "\$1" "\$2"'
+    fi
+
+    python3 ${py} render \\
+        --dir . \\
+        --known in/promoter_motifs.tsv \\
+        --motif-db "\$db" \\
+        --report-dir ${reportDir}
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        meme: \$(meme -version 2>&1 | head -n1)
+    END_VERSIONS
+    """
+}
+
 process RESOLVE_EXPRESSION_RUNS {
     label 'process_low'
     publishDir "${params.outdir}/14_expression", mode: 'copy'

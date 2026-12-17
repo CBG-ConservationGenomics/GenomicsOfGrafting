@@ -304,6 +304,7 @@ def nav(active: str) -> str:
         ("network", "network.html", "Spearman"),
         ("wgcna", "wgcna.html", "WGCNA"),
         ("wgcna_compare", "wgcna_compare.html", "WGCNA compare"),
+        ("promoters", "promoter_motifs.html", "Promoter motifs"),
     ]
     parts = []
     for key, href, label in items:
@@ -321,6 +322,7 @@ _REPORT_NAV = (
     ("network.html", "Spearman"),
     ("wgcna.html", "WGCNA"),
     ("wgcna_compare.html", "WGCNA compare"),
+    ("promoter_motifs.html", "Promoter motifs"),
 )
 
 

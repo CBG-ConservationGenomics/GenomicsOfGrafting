@@ -1,0 +1,9 @@
+name: grafting-meme
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  # De novo promoter motifs for workflows/expression.nf (MEME_PROMOTERS).
+  - python=3.11
+  - meme>=5.5

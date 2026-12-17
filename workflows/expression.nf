@@ -42,6 +42,14 @@ params.wgcna_min_samples            = 15
 params.wgcna_focal_genes            = 'DOF5.6'
 params.wgcna_compare_max_panels     = 6
 params.wgcna_preservation_permutations = 50
+params.run_meme                     = true
+params.meme_nmotifs                 = 3
+params.meme_minw                    = 6
+params.meme_maxw                    = 15
+params.meme_max_seqs                = 50
+params.meme_min_seqs                = 6
+params.meme_max_sets                = 12
+params.meme_db                      = null
 params.orthogroups                  = null
 params.download_reads               = false
 params.expression_studies           = ''
@@ -75,6 +83,7 @@ include { WRITE_EXPRESSION_TIMECOURSE } from '../modules/local/expression'
 include { WRITE_EXPRESSION_NETWORK  } from '../modules/local/expression'
 include { WGCNA_EXPRESSION          } from '../modules/local/expression'
 include { WGCNA_COMPARE             } from '../modules/local/expression'
+include { MEME_PROMOTERS            } from '../modules/local/expression'
 include { WRITE_CANDIDATE_PAGE      } from '../modules/local/write_candidate_page'
 
 workflow {
@@ -298,6 +307,7 @@ workflow {
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
         WGCNA_EXPRESSION(file(params.counts), file(params.samples), ch_targets, ch_plan, gffFiles ? gffFiles.values().toList() : [empty])
+        ch_wgcna_modules = WGCNA_EXPRESSION.out.modules
         WGCNA_COMPARE(
             WGCNA_EXPRESSION.out.modules, WGCNA_EXPRESSION.out.groups, WGCNA_EXPRESSION.out.power,
             WGCNA_EXPRESSION.out.traits, WGCNA_EXPRESSION.out.matrices,
@@ -314,6 +324,7 @@ workflow {
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
         WGCNA_EXPRESSION(quantCounts, quantSamples, ch_targets, ch_plan, gffFiles ? gffFiles.values().toList() : [empty])
+        ch_wgcna_modules = WGCNA_EXPRESSION.out.modules
         WGCNA_COMPARE(
             WGCNA_EXPRESSION.out.modules, WGCNA_EXPRESSION.out.groups, WGCNA_EXPRESSION.out.power,
             WGCNA_EXPRESSION.out.traits, WGCNA_EXPRESSION.out.matrices,
@@ -325,6 +336,7 @@ workflow {
     } else {
         ch_de = Channel.value(empty)
         ch_modules = Channel.value(empty)
+        ch_wgcna_modules = Channel.value(empty)
         log.info "No --counts file. Study plan only; differential expression and the network wait for a count matrix."
         log.info "WGCNA waits for a count matrix."
     }
@@ -353,6 +365,24 @@ workflow {
     if (promoterGenomes) {
         SCAN_PROMOTERS(ch_targets, promoterGenomes, promoterGffs)
         ch_promoters = SCAN_PROMOTERS.out.motifs
+        if (params.run_meme) {
+            def memeDb = [empty]
+            if (params.meme_db) {
+                def dbPath = file(params.meme_db.toString())
+                def dbFiles = dbPath.isDirectory()
+                    ? dbPath.listFiles().findAll { it.isFile() && it.name =~ /\.(meme|txt)$/ }.sort { it.name }
+                    : (dbPath.exists() ? [dbPath] : [])
+                dbFiles = dbFiles.findAll { f -> f.withReader { r -> r.readLines().any { it.startsWith('MOTIF') } } }
+                if (dbFiles) {
+                    memeDb = dbFiles
+                    log.info "Tomtom names MEME motifs from ${dbFiles.size()} motif file(s) in ${params.meme_db}"
+                } else {
+                    log.warn "No MEME-format motifs found at ${params.meme_db}; promoter motifs are shown without database names."
+                }
+            }
+            MEME_PROMOTERS(ch_targets, promoterGenomes, promoterGffs, ch_wgcna_modules, ch_plan, ch_promoters, memeDb)
+            log.info "MEME runs on the characterized-gene promoters and on WGCNA modules that hold a characterized gene."
+        }
         log.info "Promoter motifs use ${promoterGenomes.size()} chromosome FASTA file(s) from the same assemblies as the GFF."
     } else {
         ch_promoters = Channel.value(empty)
