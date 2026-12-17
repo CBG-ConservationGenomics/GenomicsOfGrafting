@@ -39,6 +39,11 @@ _EXTRA = """
   .net-controls input[type="range"] { padding: 0; accent-color: var(--green); min-width: 9rem; }
   .limit-readout { font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: 0; }
   .net-stage { overflow-x: auto; }
+  #net-cy { width: 100%; height: 640px; background: #fffdf8; border: 1px solid var(--line); border-radius: 10px; }
+  .cy-toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: end; margin: 0.2rem 0 0.5rem; }
+  .cy-toolbar label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.72rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  .cy-toolbar select, .cy-toolbar button { font: inherit; font-size: 0.85rem; text-transform: none; letter-spacing: 0; color: var(--ink); font-weight: 500; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 0.32rem 0.65rem; cursor: pointer; }
+  .cy-toolbar button:hover { background: #efe9dd; }
   #net { width: 100%; height: auto; display: block; min-width: 640px; }
   #net text { font-family: "Avenir Next", "Segoe UI", sans-serif; }
   #links td.num, #links th.num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -55,11 +60,17 @@ _SCRIPT = r"""
   const limitBox = document.getElementById("limit");
   const limitValue = document.getElementById("limit-value");
   const summary = document.getElementById("summary");
+  const cyEl = document.getElementById("net-cy");
+  const cyBar = document.getElementById("net-cy-bar");
+  const cyInfo = document.getElementById("net-cy-info");
+  const layoutBox = document.getElementById("net-layout");
   const svg = document.getElementById("net");
   const tableBody = document.querySelector("#links tbody");
   const controls = document.querySelector(".net-controls");
   const stage = document.querySelector(".net-stage");
   const NS = "http://www.w3.org/2000/svg";
+  let cy = null;
+  let lastGraph = { genes: [], edges: [] };
 
   function study() {
     return data.studies[Number(studyBox.value)] || null;
@@ -265,6 +276,109 @@ _SCRIPT = r"""
   }
 
   function drawGraph(genes, edges) {
+    lastGraph = { genes: genes, edges: edges };
+    if (typeof window.cytoscape === "function") {
+      cyEl.hidden = false;
+      cyBar.hidden = false;
+      svg.hidden = true;
+      const nodeMap = {};
+      genes.forEach(function (g) {
+        nodeMap[g.id] = { id: g.id, label: shorten(labelOf(g)), full: labelOf(g), target: 1, module: g.module || "" };
+      });
+      edges.forEach(function (edge) {
+        const lk = edge.link;
+        if (!nodeMap[lk.id]) {
+          nodeMap[lk.id] = { id: lk.id, label: shorten(labelOf(lk)), full: labelOf(lk), target: lk.target ? 1 : 0, module: lk.module || "" };
+        }
+      });
+      const elements = Object.keys(nodeMap).map(function (id) { return { data: nodeMap[id] }; });
+      edges.forEach(function (edge, idx) {
+        elements.push({
+          data: {
+            id: "e" + idx,
+            source: edge.gene.id,
+            target: edge.link.id,
+            r: edge.link.r,
+            absr: Math.abs(edge.link.r),
+            sign: edge.link.r < 0 ? "neg" : "pos"
+          }
+        });
+      });
+      if (cy) { cy.destroy(); cy = null; }
+      cy = window.cytoscape({
+        container: cyEl,
+        elements: elements,
+        style: [
+          {
+            selector: "node",
+            style: {
+              "background-color": "#f4ecdc",
+              "border-color": "#5e584e",
+              "border-width": 1.5,
+              "width": 18,
+              "height": 18,
+              "label": "data(label)",
+              "font-size": 10.5,
+              "font-family": "Avenir Next, Segoe UI, sans-serif",
+              "color": "#5e584e",
+              "text-valign": "top",
+              "text-margin-y": -4,
+              "text-background-color": "#fffdf8",
+              "text-background-opacity": 0.78,
+              "text-background-padding": 2
+            }
+          },
+          {
+            selector: "node[target = 1]",
+            style: {
+              "background-color": "#1b4332",
+              "border-color": "#1c1915",
+              "border-width": 2,
+              "width": 30,
+              "height": 30,
+              "color": "#1c1915",
+              "font-size": 12,
+              "font-weight": "bold"
+            }
+          },
+          {
+            selector: "edge",
+            style: {
+              "line-color": "#1b4332",
+              "width": "mapData(absr, 0.5, 1, 1, 4)",
+              "opacity": "mapData(absr, 0.5, 1, 0.35, 0.9)",
+              "curve-style": "bezier"
+            }
+          },
+          { selector: 'edge[sign = "neg"]', style: { "line-color": "#8a3e2b", "line-style": "dashed" } },
+          { selector: ".faded", style: { "opacity": 0.12 } },
+          { selector: ".hi", style: { "opacity": 1 } }
+        ]
+      });
+      cy.on("tap", "node", function (evt) {
+        const node = evt.target;
+        const d = node.data();
+        const hood = node.closedNeighborhood();
+        cy.elements().addClass("faded").removeClass("hi");
+        hood.removeClass("faded").addClass("hi");
+        cyInfo.textContent = d.full + " (" + d.id + ")" + (d.module ? " · " + d.module : "") + (d.target ? " · characterized (double-click to focus)" : "");
+      });
+      cy.on("dbltap", "node[target = 1]", function (evt) {
+        focusGene(evt.target.id());
+      });
+      cy.on("tap", function (evt) {
+        if (evt.target === cy) {
+          cy.elements().removeClass("faded hi");
+          cyInfo.textContent = "Click a node to highlight its links; double-click a characterized gene to focus. Drag nodes, scroll to zoom.";
+        }
+      });
+      runLayout();
+      return;
+    }
+    cyEl.hidden = true;
+    cyBar.hidden = true;
+    cyInfo.textContent = "Cytoscape.js could not load (offline); showing static circular fallback. Full tables: network_edges.tsv and network_modules.tsv.";
+    svg.hidden = false;
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     const cx = 500;
     const cy = 350;
@@ -375,8 +489,76 @@ _SCRIPT = r"""
     draw();
   }
 
+  function runLayout() {
+    if (!cy) return;
+    const name = layoutBox.value || "cose";
+    const opts = { name: name, animate: false, padding: 30 };
+    if (name === "cose") {
+      opts.idealEdgeLength = 95;
+      opts.nodeRepulsion = 6500;
+      opts.nodeOverlap = 18;
+      opts.randomize = true;
+    } else if (name === "concentric") {
+      opts.concentric = function (n) { return n.data("target") ? 2 : 1; };
+      opts.levelWidth = function () { return 1; };
+      opts.minNodeSpacing = 32;
+    }
+    cy.layout(opts).run();
+    cy.fit(undefined, 30);
+  }
+  function xmlEsc(s) {
+    return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  document.getElementById("net-fit").addEventListener("click", function () { if (cy) cy.fit(undefined, 30); });
+  layoutBox.addEventListener("change", runLayout);
+  document.getElementById("net-png").addEventListener("click", function () {
+    const cur = study();
+    if (!cy || !cur) return;
+    const a = document.createElement("a");
+    a.href = cy.png({ bg: "#fffdf8", scale: 2, full: true });
+    a.download = "spearman_" + cur.id + "_" + (whichBox.value || "network") + ".png";
+    a.click();
+  });
+  document.getElementById("net-graphml").addEventListener("click", function () {
+    const cur = study();
+    if (!cur) return;
+    const seen = {};
+    const lines = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">',
+      '  <key id="label" for="node" attr.name="label" attr.type="string"/>',
+      '  <key id="is_target" for="node" attr.name="is_target" attr.type="boolean"/>',
+      '  <key id="neighborhood" for="node" attr.name="neighborhood" attr.type="string"/>',
+      '  <key id="spearman" for="edge" attr.name="spearman" attr.type="double"/>',
+      '  <graph id="' + xmlEsc(cur.id) + '" edgedefault="undirected">'
+    ];
+    function addN(n, isT) {
+      if (seen[n.id]) return;
+      seen[n.id] = true;
+      lines.push('    <node id="' + xmlEsc(n.id) + '">'
+        + '<data key="label">' + xmlEsc(labelOf(n)) + '</data>'
+        + '<data key="is_target">' + (isT ? "true" : "false") + '</data>'
+        + '<data key="neighborhood">' + xmlEsc(n.module || "") + '</data></node>');
+    }
+    lastGraph.genes.forEach(function (g) { addN(g, true); });
+    lastGraph.edges.forEach(function (e) { addN(e.link, !!e.link.target); });
+    lastGraph.edges.forEach(function (e, i) {
+      lines.push('    <edge id="e' + i + '" source="' + xmlEsc(e.gene.id) + '" target="' + xmlEsc(e.link.id) + '">'
+        + '<data key="spearman">' + e.link.r + '</data></edge>');
+    });
+    lines.push("  </graph>", "</graphml>");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "application/graphml+xml" }));
+    a.download = "spearman_" + cur.id + "_" + (whichBox.value || "network") + ".graphml";
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  });
+
   if (!data.studies.length) {
     controls.hidden = true;
+    cyEl.hidden = true;
+    cyBar.hidden = true;
+    cyInfo.hidden = true;
     stage.hidden = true;
     document.getElementById("links").hidden = true;
     summary.textContent = "No coexpression edges were written. A study needs at least " + data.minSamples + " samples, and a link is kept at absolute Spearman correlation " + data.minCorrelation + ".";
@@ -600,7 +782,21 @@ def render(
     <span><i style="background:#f4ecdc;box-shadow:inset 0 0 0 1px #5e584e"></i>Other gene</span>
   </p>
   <p class="note" id="summary"></p>
-  <div class="net-stage"><svg id="net" viewBox="0 0 1000 700" role="img" aria-label="Coexpression neighborhood"></svg></div>
+  <div class="cy-toolbar" id="net-cy-bar">
+    <label>Layout <select id="net-layout">
+      <option value="cose">Force-directed (CoSE)</option>
+      <option value="concentric">Concentric (targets center)</option>
+      <option value="circle">Circle</option>
+      <option value="grid">Grid</option>
+      <option value="breadthfirst">Breadthfirst</option>
+    </select></label>
+    <button type="button" id="net-fit">Fit view</button>
+    <button type="button" id="net-png">Export PNG</button>
+    <button type="button" id="net-graphml">Export GraphML (Cytoscape Desktop)</button>
+  </div>
+  <p class="note" id="net-cy-info">Click a node to highlight its links; double-click a characterized gene to focus. Drag nodes, scroll to zoom.</p>
+  <div id="net-cy" role="img" aria-label="Interactive Cytoscape.js Spearman neighborhood"></div>
+  <div class="net-stage"><svg id="net" viewBox="0 0 1000 700" role="img" aria-label="Coexpression neighborhood" hidden></svg></div>
   <div class="scroller"><table id="links"><thead><tr><th>Characterized gene</th><th>Neighbor</th><th class="num">Spearman</th><th>Neighborhood</th></tr></thead><tbody></tbody></table></div>
 </section>
 """
@@ -608,6 +804,7 @@ def render(
         _EXTRA
         + stats
         + controls
+        + '<script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>'
         + '<script type="application/json" id="network-data">'
         + blob
         + "</script>"

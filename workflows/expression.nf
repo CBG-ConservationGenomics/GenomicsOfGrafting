@@ -253,7 +253,7 @@ workflow {
         ch_de = DIFFERENTIAL_EXPRESSION.out.results
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
-        WGCNA_EXPRESSION(file(params.counts), file(params.samples), ch_targets, ch_plan)
+        WGCNA_EXPRESSION(file(params.counts), file(params.samples), ch_targets, ch_plan, gffFiles ? gffFiles.values().toList() : [empty])
         log.info "WGCNA runs one study at a time when that study has at least ${params.wgcna_min_samples} samples. A smaller study is skipped."
     } else if (quantCounts) {
         DIFFERENTIAL_EXPRESSION(quantCounts, quantSamples, ch_targets)
@@ -263,7 +263,7 @@ workflow {
         ch_de = DIFFERENTIAL_EXPRESSION.out.results
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
-        WGCNA_EXPRESSION(quantCounts, quantSamples, ch_targets, ch_plan)
+        WGCNA_EXPRESSION(quantCounts, quantSamples, ch_targets, ch_plan, gffFiles ? gffFiles.values().toList() : [empty])
         log.info "Contrasts use gene_counts.tsv. A run is tested only after its control_class is filled in sample_manifest.tsv."
         log.info "WGCNA runs one study at a time when that study has at least ${params.wgcna_min_samples} samples. A smaller study is skipped."
     } else {

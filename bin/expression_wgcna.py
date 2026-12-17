@@ -22,18 +22,27 @@ from expression_common import locus_key, read_tsv, variance, write_tsv
 from expression_de import load_counts, size_factors
 from expression_manifest import CURATED_CLASSES
 from expression_network import sample_groups
-from write_summary_pages import esc, page, refresh_report_nav
+from expression_timecourse import format_hour, to_hours
+from gff_genes import annotation_maps
+from write_summary_pages import esc, mix, page, refresh_report_nav
 
 
 DEFAULT_MIN_SAMPLES = 15
 MIN_VARIANCE = 1e-4
 MIN_GENES = 4
 MAX_MODULE_GENES = 40
+MAX_MODULE_TERMS = 25
 MAX_LINKS_PER_GENE = 8
 MIN_ADJACENCY = 0.02
 UNASSIGNED_MODULES = {"grey", "gray"}
 WAIT_NOTE = "class correlation waited for the sample sheet"
 ONE_CLASS_NOTE = "only one graft class is filled, so the eigengene correlation was not estimated"
+COLOR_ID_NOTE = (
+    "WGCNA assigns arbitrary color names (such as turquoise or blue) as module IDs; "
+    "a color carries no biological meaning. Interpret each module using its gene annotations, "
+    "enriched GO terms, and eigengene behavior across experimental conditions. "
+    "Grey is the unassigned set."
+)
 
 GROUP_FIELDS = (
     "study_id",
@@ -67,6 +76,31 @@ TRAIT_FIELDS = (
     "note",
 )
 LINK_FIELDS = ("study_id", "species_id", "module", "gene_a", "gene_b", "adjacency")
+ENRICHMENT_FIELDS = (
+    "study_id",
+    "species_id",
+    "module",
+    "go_id",
+    "term",
+    "n_module",
+    "module_annotated",
+    "n_background",
+    "background_annotated",
+    "fold_enrichment",
+    "pvalue",
+    "fdr",
+)
+SUMMARY_FIELDS = (
+    "study_id",
+    "species_id",
+    "module",
+    "n_genes",
+    "n_targets",
+    "target_genes",
+    "top_hub_genes",
+    "top_go_terms",
+    "top_correlation",
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -82,6 +116,8 @@ def parse_args() -> argparse.Namespace:
     assemble_cmd = commands.add_parser("assemble")
     assemble_cmd.add_argument("--groups", required=True)
     assemble_cmd.add_argument("--results", required=True)
+    assemble_cmd.add_argument("--samples", default="", help="Sample sheet for eigengene condition/time profiles")
+    assemble_cmd.add_argument("--gff", nargs="*", default=[], help="<species>.gff3 files for gene annotations and GO terms")
     assemble_cmd.add_argument("--targets", default="")
     assemble_cmd.add_argument("--plan", default="")
     assemble_cmd.add_argument("--out-dir", required=True)
@@ -517,15 +553,333 @@ def _drawn_members(members: list[dict], link_rows: list[dict]) -> list[dict]:
     return chosen
 
 
+def _log_choose(n: int, k: int) -> float:
+    if k < 0 or k > n:
+        return float("-inf")
+    return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+
+
+def _hypergeom_sf(x: int, bg_total: int, bg_hits: int, mod_total: int) -> float:
+    """One-sided hypergeometric p-value P(X >= x) in log space."""
+    upper = min(bg_hits, mod_total)
+    if x > upper:
+        return 1.0
+    if x <= max(0, bg_hits + mod_total - bg_total):
+        return 1.0
+    denom = _log_choose(bg_total, mod_total)
+    total = 0.0
+    for i in range(x, upper + 1):
+        total += math.exp(_log_choose(bg_hits, i) + _log_choose(bg_total - bg_hits, mod_total - i) - denom)
+    return min(1.0, total)
+
+
+def _bh_fdr(pvalues: list[float]) -> list[float]:
+    m = len(pvalues)
+    if m == 0:
+        return []
+    order = sorted(range(m), key=lambda idx: pvalues[idx])
+    adjusted = [1.0] * m
+    running = 1.0
+    for rank in range(m, 0, -1):
+        idx = order[rank - 1]
+        val = min(running, pvalues[idx] * m / rank)
+        running = min(1.0, val)
+        adjusted[idx] = running
+    return adjusted
+
+
+def _normalize_annotations(raw: dict[str, dict[str, dict]] | None) -> dict[str, dict[str, dict]]:
+    out: dict[str, dict[str, dict]] = {}
+    for species_id, mapping in (raw or {}).items():
+        bucket: dict[str, dict] = {}
+        for gene, entry in mapping.items():
+            key = locus_key(gene)
+            if not key:
+                continue
+            cur = bucket.setdefault(key, {"symbol": "", "description": "", "go_terms": {}})
+            if entry.get("symbol") and not cur["symbol"]:
+                cur["symbol"] = entry["symbol"]
+            if entry.get("description") and not cur["description"]:
+                cur["description"] = entry["description"]
+            for go_id, label in (entry.get("go_terms") or {}).items():
+                if go_id not in cur["go_terms"] or (cur["go_terms"][go_id] == go_id and label != go_id):
+                    cur["go_terms"][go_id] = label
+        out[species_id] = bucket
+    return out
+
+
+def enrichment_from(
+    modules: list[dict],
+    annotations: dict[str, dict[str, dict]] | None,
+    min_overlap: int = 2,
+) -> list[dict]:
+    """GO over-representation per non-grey WGCNA module (hypergeometric + BH FDR)."""
+    norm = _normalize_annotations(annotations)
+    if not norm:
+        return []
+    by_study: dict[tuple[str, str], list[dict]] = {}
+    for row in modules:
+        by_study.setdefault((row.get("study_id") or "", row.get("species_id") or ""), []).append(row)
+    results: list[dict] = []
+    for (study_id, species_id), rows in sorted(by_study.items()):
+        ann = norm.get(species_id)
+        if not ann:
+            continue
+        bg_genes: set[str] = set()
+        bg_term_counts: dict[str, int] = {}
+        term_labels: dict[str, str] = {}
+        for row in rows:
+            key = locus_key(row.get("gene_id") or "")
+            if not key or key in bg_genes:
+                continue
+            entry = ann.get(key)
+            terms = (entry or {}).get("go_terms") or {}
+            if not terms:
+                continue
+            bg_genes.add(key)
+            for go_id, label in terms.items():
+                bg_term_counts[go_id] = bg_term_counts.get(go_id, 0) + 1
+                if go_id not in term_labels or (term_labels[go_id] == go_id and label != go_id):
+                    term_labels[go_id] = label
+        bg_total = len(bg_genes)
+        if bg_total < 2:
+            continue
+        by_mod: dict[str, set[str]] = {}
+        for row in rows:
+            mod = (row.get("module") or "").strip()
+            if not mod or mod.lower() in UNASSIGNED_MODULES:
+                continue
+            key = locus_key(row.get("gene_id") or "")
+            if key in bg_genes:
+                by_mod.setdefault(mod, set()).add(key)
+        for mod, mod_genes in sorted(by_mod.items()):
+            mod_total = len(mod_genes)
+            if mod_total < min_overlap:
+                continue
+            mod_counts: dict[str, int] = {}
+            for key in mod_genes:
+                for go_id in ann[key]["go_terms"]:
+                    mod_counts[go_id] = mod_counts.get(go_id, 0) + 1
+            tested = []
+            for go_id, x in mod_counts.items():
+                bg_hits = bg_term_counts.get(go_id, 0)
+                if x < min_overlap or bg_hits < min_overlap or bg_hits >= bg_total:
+                    continue
+                pval = _hypergeom_sf(x, bg_total, bg_hits, mod_total)
+                fold = (x / mod_total) / (bg_hits / bg_total)
+                tested.append((go_id, x, bg_hits, fold, pval))
+            fdrs = _bh_fdr([item[4] for item in tested])
+            mod_rows = []
+            for (go_id, x, bg_hits, fold, pval), fdr in zip(tested, fdrs):
+                mod_rows.append(
+                    {
+                        "study_id": study_id,
+                        "species_id": species_id,
+                        "module": mod,
+                        "go_id": go_id,
+                        "term": term_labels.get(go_id, go_id),
+                        "n_module": str(x),
+                        "module_annotated": str(mod_total),
+                        "n_background": str(bg_hits),
+                        "background_annotated": str(bg_total),
+                        "fold_enrichment": f"{fold:.2f}",
+                        "pvalue": f"{pval:.6g}",
+                        "fdr": f"{fdr:.6g}",
+                    }
+                )
+            mod_rows.sort(key=lambda r: (float(r["pvalue"]), -float(r["fold_enrichment"]), r["go_id"]))
+            results.extend(mod_rows)
+    return results
+
+
+def module_summary_rows(
+    modules: list[dict],
+    traits: list[dict],
+    enrichment: list[dict],
+    targets: list[dict],
+    annotations: dict[str, dict[str, dict]] | None = None,
+) -> list[dict]:
+    """One summary row per (study, species, module) linking hubs, GO terms, and trait correlation."""
+    norm = _normalize_annotations(annotations)
+    grouped: dict[tuple[str, str, str], list[dict]] = {}
+    for row in modules:
+        mod = (row.get("module") or "").strip()
+        if not mod:
+            continue
+        grouped.setdefault((row.get("study_id") or "", row.get("species_id") or "", mod), []).append(row)
+    enrich_by: dict[tuple[str, str, str], list[dict]] = {}
+    for row in enrichment:
+        enrich_by.setdefault((row["study_id"], row["species_id"], row["module"]), []).append(row)
+    trait_by: dict[tuple[str, str, str], list[dict]] = {}
+    for row in traits:
+        mod = (row.get("module") or "").strip()
+        if mod and (row.get("correlation") or "").strip():
+            trait_by.setdefault((row.get("study_id") or "", row.get("species_id") or "", mod), []).append(row)
+    names_cache: dict[str, dict[str, str]] = {}
+    out: list[dict] = []
+    for (study_id, species_id, mod), members in grouped.items():
+        if species_id not in names_cache:
+            names_cache[species_id] = _target_keys(targets, species_id)
+        names = names_cache[species_id]
+        ann = norm.get(species_id) or {}
+        t_rows = [r for r in members if r.get("is_target") == "yes"]
+        t_labels = sorted({names.get(locus_key(r["gene_id"]), r["gene_id"]) for r in t_rows})
+        hubs = sorted(members, key=lambda r: (-abs(_kme(r)), r["gene_id"]))[:3]
+        hub_bits = []
+        for r in hubs:
+            gid = r["gene_id"]
+            info = ann.get(locus_key(gid)) or {}
+            label = names.get(locus_key(gid)) or info.get("symbol") or gid
+            desc = (info.get("description") or "").strip()
+            if len(desc) > 48:
+                desc = desc[:45].rstrip() + "..."
+            bit = f"{label} ({_number(r.get('kME') or '', 2)})"
+            if desc:
+                bit += f": {desc}"
+            hub_bits.append(bit)
+        go_rows = enrich_by.get((study_id, species_id, mod), [])
+        sig_go = [r for r in go_rows if float(r["fdr"]) <= 0.05] or go_rows[:3]
+        go_bits = [f"{r['term']} (FDR={_number(r['fdr'])})" for r in sig_go[:3]]
+        c_rows = trait_by.get((study_id, species_id, mod), [])
+        top_corr = ""
+        if c_rows:
+            best = max(c_rows, key=lambda r: abs(float(r["correlation"])))
+            top_corr = f"{best['control_class']}: r={_number(best['correlation'], 2)}, p={_number(best['pvalue'])}"
+        out.append(
+            {
+                "study_id": study_id,
+                "species_id": species_id,
+                "module": mod,
+                "n_genes": str(len(members)),
+                "n_targets": str(len(t_rows)),
+                "target_genes": "; ".join(t_labels[:8]) + (f" (+{len(t_labels) - 8})" if len(t_labels) > 8 else ""),
+                "top_hub_genes": "; ".join(hub_bits),
+                "top_go_terms": "; ".join(go_bits),
+                "top_correlation": top_corr,
+            }
+        )
+    out.sort(key=lambda r: (r["study_id"], r["species_id"], r["module"].lower() in UNASSIGNED_MODULES, -int(r["n_genes"]), r["module"]))
+    return out
+
+
+def _corr_style(r: float) -> str:
+    """Colorblind-safe diverging blue (-1) -> light neutral (0) -> vermilion (+1)."""
+    t = max(-1.0, min(1.0, r))
+    if t >= 0:
+        rgb = mix((247, 245, 240), (213, 94, 0), t)
+    else:
+        rgb = mix((247, 245, 240), (0, 114, 178), -t)
+    ink = "#ffffff" if abs(t) > 0.58 else "#1c1915"
+    return f"background:rgb({rgb[0]},{rgb[1]},{rgb[2]});color:{ink}"
+
+
+def _trait_heatmap_html(numeric: list[dict], plan_by: dict[str, dict]) -> str:
+    by_study: dict[tuple[str, str], list[dict]] = {}
+    for row in numeric:
+        by_study.setdefault((row.get("study_id") or "", row.get("species_id") or ""), []).append(row)
+    blocks = []
+    for (study_id, species_id), rows in sorted(by_study.items()):
+        classes = sorted({row.get("control_class") or "" for row in rows if row.get("control_class")})
+        mods = sorted(
+            {row.get("module") or "" for row in rows if row.get("module")},
+            key=lambda m: (m.lower() in UNASSIGNED_MODULES, m),
+        )
+        if not classes or not mods:
+            continue
+        lookup = {(row["module"], row["control_class"]): row for row in rows}
+        head = "".join(f"<th>{esc(cls)}</th>" for cls in classes)
+        body = []
+        for mod in mods:
+            cells = []
+            for cls in classes:
+                row = lookup.get((mod, cls))
+                if not row:
+                    cells.append("<td></td>")
+                    continue
+                try:
+                    rval = float(row["correlation"])
+                except ValueError:
+                    cells.append("<td></td>")
+                    continue
+                pval = _number(row.get("pvalue") or "")
+                title = f"{mod} vs {cls}: r={rval:.3f}, p={pval}"
+                cells.append(
+                    f'<td style="{_corr_style(rval)};text-align:center;font-variant-numeric:tabular-nums" title="{esc(title)}">'
+                    f"<b>{rval:+.2f}</b><small style=\"color:inherit;opacity:0.85\">p={esc(pval)}</small></td>"
+                )
+            swatch = f'<span class="mod-dot" style="background:{esc(mod) if mod.isalpha() else "#666"}"></span>'
+            body.append(f"<tr><td>{swatch}{esc(mod)}</td>{''.join(cells)}</tr>")
+        blocks.append(
+            f"<h3>{_study_label(study_id, plan_by)} · {esc(species_id)}</h3>"
+            '<p class="note">Diverging scale: blue (r = &minus;1) to neutral (0) to vermilion (r = +1).</p>'
+            f'<div class="scroller"><table><thead><tr><th>Module ID</th>{head}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
+        )
+    return "".join(blocks)
+
+
+def _eigengene_series(
+    eigen_rows: list[dict],
+    sample_meta: dict[str, dict],
+) -> dict:
+    """Package eigengene values for JS: time-course series if hours exist, else by control class."""
+    points = []
+    has_time = False
+    for row in eigen_rows:
+        sample = (row.get("sample") or "").strip()
+        try:
+            val = float(row.get("eigengene") or "")
+        except ValueError:
+            continue
+        meta = sample_meta.get(sample) or {}
+        control = graft_class(meta) or "unlabeled"
+        side = (meta.get("sampled_side") or "").strip()
+        hour = to_hours(meta.get("time_value") or "", meta.get("time_unit") or "")
+        if hour is not None:
+            has_time = True
+        points.append({"sample": sample, "val": val, "control": control, "side": side, "hour": hour})
+    if not points:
+        return {"mode": "none", "series": []}
+    distinct_hours = sorted({p["hour"] for p in points if p["hour"] is not None})
+    if has_time and len(distinct_hours) >= 2:
+        grouped: dict[tuple[str, str], dict[float, list[float]]] = {}
+        for p in points:
+            if p["hour"] is None:
+                continue
+            grouped.setdefault((p["control"], p["side"]), {}).setdefault(p["hour"], []).append(p["val"])
+        series = []
+        for (control, side), by_h in sorted(grouped.items()):
+            pts = [
+                {"h": h, "hl": format_hour(h), "v": round(sum(vals) / len(vals), 4), "n": len(vals)}
+                for h, vals in sorted(by_h.items())
+            ]
+            label = " · ".join(bit for bit in (control, side) if bit)
+            series.append({"label": label, "control": control, "side": side, "pts": pts})
+        return {"mode": "time", "series": series}
+    grouped_c: dict[str, list[dict]] = {}
+    for p in points:
+        grouped_c.setdefault(p["control"], []).append({"s": p["sample"], "v": round(p["val"], 4)})
+    series = [
+        {"label": cls, "control": cls, "vals": vals, "mean": round(sum(x["v"] for x in vals) / len(vals), 4)}
+        for cls, vals in sorted(grouped_c.items())
+    ]
+    return {"mode": "class", "series": series}
+
+
 def _module_payload(
     modules: list[dict],
     links: list[dict],
     power_rows: list[dict],
     targets: list[dict],
     plan: list[dict],
+    eigengenes: list[dict] | None = None,
+    samples: list[dict] | None = None,
+    annotations: dict[str, dict[str, dict]] | None = None,
+    enrichment: list[dict] | None = None,
 ) -> dict:
     plan_by = {row.get("study_id") or "": row for row in plan}
     power_by = {(row.get("study_id") or "", row.get("species_id") or ""): row for row in power_rows}
+    norm_ann = _normalize_annotations(annotations)
+    sample_meta = {(row.get("sample") or "").strip(): row for row in (samples or [])}
     names_by_species: dict[str, dict[str, str]] = {}
     grouped: dict[tuple[str, str, str], list[dict]] = {}
     for row in modules:
@@ -536,6 +890,12 @@ def _module_payload(
     link_groups: dict[tuple[str, str, str], list[dict]] = {}
     for row in links:
         link_groups.setdefault((row.get("study_id") or "", row.get("species_id") or "", row.get("module") or ""), []).append(row)
+    eigen_groups: dict[tuple[str, str, str], list[dict]] = {}
+    for row in (eigengenes or []):
+        eigen_groups.setdefault((row.get("study_id") or "", row.get("species_id") or "", row.get("module") or ""), []).append(row)
+    enrich_groups: dict[tuple[str, str, str], list[dict]] = {}
+    for row in (enrichment or []):
+        enrich_groups.setdefault((row.get("study_id") or "", row.get("species_id") or "", row.get("module") or ""), []).append(row)
     studies: dict[tuple[str, str], dict] = {}
     for key, members in grouped.items():
         study_id, species_id, module = key
@@ -550,12 +910,14 @@ def _module_payload(
                     else f"{study_id} · {species_id}".strip(" ·")
                 ),
                 "power": (power_by.get((study_id, species_id), {}).get("power") or ""),
+                "has_gff": species_id in norm_ann,
                 "modules": [],
             },
         )
         if species_id not in names_by_species:
             names_by_species[species_id] = _target_keys(targets, species_id)
         names = names_by_species[species_id]
+        ann = norm_ann.get(species_id) or {}
         link_rows = link_groups.get(key, [])
         drawn = _drawn_members(members, link_rows)
         drawn_ids = {row.get("gene_id") or "" for row in drawn}
@@ -570,25 +932,62 @@ def _module_payload(
             except ValueError:
                 continue
             edges.append({"a": left, "b": right, "w": round(weight, 4)})
+        top_hubs = sorted(members, key=lambda r: (-abs(_kme(r)), r.get("gene_id") or ""))[:MAX_MODULE_GENES]
+        hub_payload = []
+        for r in top_hubs:
+            gid = r.get("gene_id") or ""
+            lkey = locus_key(gid)
+            info = ann.get(lkey) or {}
+            hub_payload.append(
+                {
+                    "id": gid,
+                    "name": names.get(lkey) or info.get("symbol") or "",
+                    "kME": _number(r.get("kME") or ""),
+                    "target": r.get("is_target") == "yes",
+                    "desc": info.get("description") or "",
+                    "n_go": len(info.get("go_terms") or {}),
+                }
+            )
+        go_payload = [
+            {
+                "id": r["go_id"],
+                "term": r["term"],
+                "x": r["n_module"],
+                "k": r["module_annotated"],
+                "K": r["n_background"],
+                "N": r["background_annotated"],
+                "fold": r["fold_enrichment"],
+                "p": _number(r["pvalue"]),
+                "fdr": _number(r["fdr"]),
+            }
+            for r in enrich_groups.get(key, [])[:MAX_MODULE_TERMS]
+        ]
         study["modules"].append(
             {
                 "name": module,
                 "unassigned": module.lower() in UNASSIGNED_MODULES,
+                "total": len(members),
+                "n_targets": sum(1 for r in members if r.get("is_target") == "yes"),
                 "genes": [
                     {
                         "id": row.get("gene_id") or "",
-                        "name": names.get(locus_key(row.get("gene_id") or ""), ""),
+                        "name": names.get(locus_key(row.get("gene_id") or ""), "")
+                        or (ann.get(locus_key(row.get("gene_id") or "")) or {}).get("symbol", ""),
+                        "desc": (ann.get(locus_key(row.get("gene_id") or "")) or {}).get("description", ""),
                         "kME": _number(row.get("kME") or ""),
                         "target": row.get("is_target") == "yes",
                     }
                     for row in drawn
                 ],
+                "hubs": hub_payload,
+                "go": go_payload,
+                "eig": _eigengene_series(eigen_groups.get(key, []), sample_meta),
                 "links": edges,
             }
         )
     ordered = []
     for study in studies.values():
-        study["modules"].sort(key=lambda item: (item["unassigned"], item["name"]))
+        study["modules"].sort(key=lambda item: (item["unassigned"], -item["total"], item["name"]))
         ordered.append(study)
     ordered.sort(key=lambda item: (item["id"], item["species"]))
     return {"studies": ordered}
@@ -599,21 +998,55 @@ _MODULE_SCRIPT = r"""
   .mod-controls { display: flex; flex-wrap: wrap; gap: 0.85rem 1.2rem; align-items: end; margin: 0.2rem 0 0.9rem; }
   .mod-controls label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
   .mod-controls select { font: inherit; text-transform: none; letter-spacing: 0; color: var(--ink); font-weight: 500; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 0.35rem 0.5rem; }
+  .mod-dot { display: inline-block; width: 0.65rem; height: 0.65rem; border-radius: 50%; margin-right: 0.4rem; vertical-align: middle; border: 1px solid rgba(0,0,0,0.2); }
+  #wgcna-eig { width: 100%; height: auto; display: block; max-width: 780px; margin: 0.25rem 0 0.75rem; }
+  #wgcna-cy { width: 100%; height: 600px; background: #fffdf8; border: 1px solid var(--line); border-radius: 10px; }
   #wgcna-net { width: 100%; height: auto; display: block; min-width: 640px; }
-  #wgcna-net text { font-family: "Avenir Next", "Segoe UI", sans-serif; }
-  #wgcna-links td.num, #wgcna-links th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  #wgcna-net text, #wgcna-eig text { font-family: "Avenir Next", "Segoe UI", sans-serif; }
+  .cy-toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: end; margin: 0.2rem 0 0.5rem; }
+  .cy-toolbar label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.72rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  .cy-toolbar select, .cy-toolbar button { font: inherit; font-size: 0.85rem; text-transform: none; letter-spacing: 0; color: var(--ink); font-weight: 500; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 0.32rem 0.65rem; cursor: pointer; }
+  .cy-toolbar button:hover { background: #efe9dd; }
+  #wgcna-links td.num, #wgcna-links th.num, #wgcna-hubs td.num, #wgcna-hubs th.num, #wgcna-go td.num, #wgcna-go th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .mod-subhead { margin: 1.15rem 0 0.35rem; font-size: 0.98rem; }
 </style>
 <section class="panel" id="module-network">
-  <h2>Module network</h2>
-  <p class="note">Each color is a WGCNA module from the topological overlap. Edges are the signed adjacency at that study's soft-threshold power, among the characterized genes and the highest-kME genes. The study menu names the species in that experiment. Grey is unassigned and is not linked. The Spearman page is a different graph.</p>
+  <h2>Module explorer</h2>
+  <p class="note">WGCNA color names are arbitrary module IDs, not biological labels. Edges are the signed adjacency at that study's soft-threshold power, among the characterized genes and the highest-kME genes. The study menu names the species in that experiment. Grey is unassigned and is not linked. The Spearman page is a different graph.</p>
   <div class="mod-controls">
     <label>Study <select id="wgcna-study"></select></label>
-    <label>Module <select id="wgcna-module"></select></label>
+    <label>Module ID <select id="wgcna-module"></select></label>
   </div>
   <p class="note" id="wgcna-module-summary"></p>
-  <div class="net-stage"><svg id="wgcna-net" viewBox="0 0 1000 640" role="img" aria-label="WGCNA module"></svg></div>
+  <div id="wgcna-eig-wrap">
+    <h3 class="mod-subhead">Eigengene behavior across conditions</h3>
+    <p class="legend-pills" id="wgcna-eig-legend"></p>
+    <svg id="wgcna-eig" viewBox="0 0 720 210" role="img" aria-label="Module eigengene profile"></svg>
+  </div>
+  <h3 class="mod-subhead">Enriched GO terms</h3>
+  <p class="note" id="wgcna-go-note"></p>
+  <div class="scroller"><table id="wgcna-go"><thead><tr><th>GO term</th><th>ID</th><th class="num">In module</th><th class="num">In background</th><th class="num">Fold</th><th class="num">p</th><th class="num">FDR</th></tr></thead><tbody></tbody></table></div>
+  <h3 class="mod-subhead">Top annotated hub genes (highest |kME|)</h3>
+  <div class="scroller"><table id="wgcna-hubs"><thead><tr><th>Gene</th><th>Locus</th><th class="num">kME</th><th>Role</th><th>Annotation (GFF3)</th><th class="num">GO terms</th></tr></thead><tbody></tbody></table></div>
+  <h3 class="mod-subhead">Co-expression network (signed adjacency)</h3>
+  <div class="cy-toolbar" id="wgcna-cy-bar">
+    <label>Layout <select id="wgcna-layout">
+      <option value="cose">Force-directed (CoSE)</option>
+      <option value="concentric">Concentric (hubs center)</option>
+      <option value="circle">Circle</option>
+      <option value="grid">Grid</option>
+      <option value="breadthfirst">Breadthfirst</option>
+    </select></label>
+    <button type="button" id="wgcna-fit">Fit view</button>
+    <button type="button" id="wgcna-png">Export PNG</button>
+    <button type="button" id="wgcna-graphml">Export GraphML (Cytoscape Desktop)</button>
+  </div>
+  <p class="note" id="wgcna-cy-info">Click a gene to highlight its neighbors; drag nodes, scroll to zoom. Click background to reset.</p>
+  <div id="wgcna-cy" role="img" aria-label="Interactive Cytoscape.js WGCNA module"></div>
+  <div class="net-stage"><svg id="wgcna-net" viewBox="0 0 1000 640" role="img" aria-label="WGCNA module" hidden></svg></div>
   <div class="scroller"><table id="wgcna-links"><thead><tr><th>Gene</th><th>Gene</th><th class="num">Adjacency</th><th class="num">kME</th></tr></thead><tbody></tbody></table></div>
 </section>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
 <script type="application/json" id="wgcna-module-data">__PAYLOAD__</script>
 <script>
 (function () {
@@ -621,10 +1054,30 @@ _MODULE_SCRIPT = r"""
   const studyBox = document.getElementById("wgcna-study");
   const moduleBox = document.getElementById("wgcna-module");
   const summary = document.getElementById("wgcna-module-summary");
+  const eigWrap = document.getElementById("wgcna-eig-wrap");
+  const eigLegend = document.getElementById("wgcna-eig-legend");
+  const eigSvg = document.getElementById("wgcna-eig");
+  const goNote = document.getElementById("wgcna-go-note");
+  const goTable = document.getElementById("wgcna-go");
+  const goBody = goTable.querySelector("tbody");
+  const hubsBody = document.querySelector("#wgcna-hubs tbody");
+  const cyEl = document.getElementById("wgcna-cy");
+  const cyBar = document.getElementById("wgcna-cy-bar");
+  const cyInfo = document.getElementById("wgcna-cy-info");
+  const layoutBox = document.getElementById("wgcna-layout");
   const svg = document.getElementById("wgcna-net");
   const tableBody = document.querySelector("#wgcna-links tbody");
   const NS = "http://www.w3.org/2000/svg";
+  let cy = null;
   const fallback = { grey60: "#8d8d8d", gray60: "#8d8d8d" };
+  const okabe = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#333333"];
+  const seriesColors = {
+    "intact|both": "#333333", "intact|": "#333333",
+    "homograft|scion": "#0072B2", "homograft|rootstock": "#56B4E9", "homograft|both": "#0072B2", "homograft|": "#0072B2",
+    "wound|scion": "#D55E00", "wound|rootstock": "#E69F00", "wound|both": "#D55E00", "wound|": "#D55E00",
+    "compatible_heterograft|scion": "#009E73", "compatible_heterograft|rootstock": "#009E73",
+    "incompatible_heterograft|scion": "#CC79A7", "incompatible_heterograft|rootstock": "#CC79A7"
+  };
 
   function study() { return data.studies[Number(studyBox.value)] || null; }
   function moduleOf() {
@@ -637,14 +1090,30 @@ _MODULE_SCRIPT = r"""
     if (fallback[name]) return fallback[name];
     return /^[a-zA-Z]+$/.test(name) ? name : "#1b4332";
   }
-  function add(parent, tag, attrs) {
+  function seriesColor(control, side, idx) {
+    return seriesColors[control + "|" + (side || "")] || okabe[idx % okabe.length];
+  }
+  function add(parent, tag, attrs, text) {
     const node = document.createElementNS(NS, tag);
     Object.keys(attrs).forEach(function (key) { node.setAttribute(key, attrs[key]); });
+    if (text !== undefined) node.textContent = text;
     parent.appendChild(node);
     return node;
   }
+  function td(row, text, cls) {
+    const cell = document.createElement("td");
+    if (cls) cell.className = cls;
+    cell.textContent = text;
+    row.appendChild(cell);
+    return cell;
+  }
   if (!data.studies.length) {
     summary.textContent = "No WGCNA module was written for this count matrix.";
+    eigWrap.hidden = true;
+    goTable.hidden = true;
+    cyEl.hidden = true;
+    cyBar.hidden = true;
+    cyInfo.hidden = true;
     svg.hidden = true;
     document.getElementById("wgcna-links").hidden = true;
     return;
@@ -661,56 +1130,322 @@ _MODULE_SCRIPT = r"""
     (current ? current.modules : []).forEach(function (item, index) {
       const option = document.createElement("option");
       option.value = String(index);
-      option.textContent = item.unassigned ? item.name + " (unassigned)" : item.name;
+      const count = item.total || item.genes.length;
+      const tbit = item.n_targets ? ", " + item.n_targets + " target" + (item.n_targets === 1 ? "" : "s") : "";
+      option.textContent = item.unassigned
+        ? item.name + " (unassigned, " + count + ")"
+        : item.name + " (" + count + " genes" + tbit + ")";
       moduleBox.appendChild(option);
     });
+  }
+  function drawEigengene(item) {
+    eigSvg.replaceChildren();
+    eigLegend.replaceChildren();
+    const eig = item.eig || { mode: "none", series: [] };
+    if (eig.mode === "none" || !eig.series.length) {
+      eigWrap.hidden = true;
+      return;
+    }
+    eigWrap.hidden = false;
+    const W = 720, H = 210, L = 52, R = 18, T = 16, B = 38;
+    const allVals = eig.mode === "time"
+      ? eig.series.flatMap(function (s) { return s.pts.map(function (p) { return p.v; }); })
+      : eig.series.flatMap(function (s) { return s.vals.map(function (p) { return p.v; }); });
+    let lo = Math.min.apply(null, allVals.concat([0]));
+    let hi = Math.max.apply(null, allVals.concat([0]));
+    const pad = Math.max((hi - lo) * 0.1, 0.05);
+    lo -= pad; hi += pad;
+    function yOf(v) { return T + (hi - v) / (hi - lo) * (H - T - B); }
+    [lo, 0, hi].forEach(function (tick) {
+      const y = yOf(tick);
+      add(eigSvg, "line", { x1: L, y1: y.toFixed(1), x2: W - R, y2: y.toFixed(1), stroke: tick === 0 ? "#b8afa0" : "#e6dfd3", "stroke-width": tick === 0 ? "1.2" : "1", "stroke-dasharray": tick === 0 ? "3,3" : "" });
+      add(eigSvg, "text", { x: L - 6, y: (y + 3.5).toFixed(1), "text-anchor": "end", "font-size": "10.5", fill: "#5e584e" }, tick.toFixed(2));
+    });
+    if (eig.mode === "time") {
+      const hours = Array.from(new Set(eig.series.flatMap(function (s) { return s.pts.map(function (p) { return p.h; }); }))).sort(function (a, b) { return a - b; });
+      const hLo = hours[0], hHi = hours[hours.length - 1] === hLo ? hLo + 1 : hours[hours.length - 1];
+      function xOf(h) { return L + (h - hLo) / (hHi - hLo) * (W - L - R); }
+      eig.series.forEach(function (s, idx) {
+        const col = seriesColor(s.control, s.side, idx);
+        const dash = s.side === "rootstock" ? "5,3" : "";
+        for (let i = 0; i + 1 < s.pts.length; i++) {
+          const a = s.pts[i], b = s.pts[i + 1];
+          const attrs = { x1: xOf(a.h).toFixed(1), y1: yOf(a.v).toFixed(1), x2: xOf(b.h).toFixed(1), y2: yOf(b.v).toFixed(1), stroke: col, "stroke-width": "2" };
+          if (dash) attrs["stroke-dasharray"] = dash;
+          add(eigSvg, "line", attrs);
+        }
+        s.pts.forEach(function (p) {
+          const c = add(eigSvg, "circle", { cx: xOf(p.h).toFixed(1), cy: yOf(p.v).toFixed(1), r: "4", fill: col });
+          add(c, "title", {}, s.label + " · " + p.hl + " h · eigengene " + p.v.toFixed(3) + " (n=" + p.n + ")");
+        });
+        const sp = document.createElement("span");
+        const dot = document.createElement("i");
+        dot.style.background = col;
+        sp.appendChild(dot);
+        sp.appendChild(document.createTextNode(s.label));
+        eigLegend.appendChild(sp);
+      });
+      hours.forEach(function (h) {
+        const lbl = eig.series.flatMap(function (s) { return s.pts; }).find(function (p) { return p.h === h; });
+        add(eigSvg, "text", { x: xOf(h).toFixed(1), y: H - 10, "text-anchor": "middle", "font-size": "10.5", fill: "#5e584e" }, lbl ? lbl.hl : String(h));
+      });
+    } else {
+      const n = eig.series.length;
+      const step = (W - L - R) / Math.max(n, 1);
+      eig.series.forEach(function (s, idx) {
+        const cx = L + step * (idx + 0.5);
+        const col = seriesColor(s.control, "", idx);
+        const my = yOf(s.mean);
+        add(eigSvg, "line", { x1: (cx - Math.min(28, step * 0.3)).toFixed(1), y1: my.toFixed(1), x2: (cx + Math.min(28, step * 0.3)).toFixed(1), y2: my.toFixed(1), stroke: col, "stroke-width": "3" });
+        s.vals.forEach(function (p, j) {
+          const jitter = ((j % 5) - 2) * Math.min(8, step * 0.08);
+          const c = add(eigSvg, "circle", { cx: (cx + jitter).toFixed(1), cy: yOf(p.v).toFixed(1), r: "3.5", fill: col, "fill-opacity": "0.7" });
+          add(c, "title", {}, s.label + " · " + p.s + " · eigengene " + p.v.toFixed(3));
+        });
+        add(eigSvg, "text", { x: cx.toFixed(1), y: H - 10, "text-anchor": "middle", "font-size": "10.5", fill: "#5e584e" }, s.label);
+      });
+    }
   }
   function draw() {
     const current = study();
     const item = moduleOf();
     svg.replaceChildren();
     tableBody.replaceChildren();
+    goBody.replaceChildren();
+    hubsBody.replaceChildren();
     if (!current || !item) {
       summary.textContent = "This study has no module to draw.";
+      eigWrap.hidden = true;
       return;
     }
     const power = current.power ? " Power " + current.power + "." : "";
     const experiment = current.label ? current.label + " · " : "";
+    const total = item.total || item.genes.length;
     summary.textContent = item.unassigned
-      ? experiment + item.name + " is the unassigned set. WGCNA does not treat it as a module, so it is drawn without edges."
-      : experiment + item.name + " · " + item.genes.length + " genes · " + item.links.length + " adjacency edges." + power;
-    const cx = 500, cy = 320, radius = 230;
-    const at = {};
-    item.genes.forEach(function (gene, index) {
-      const angle = (Math.PI * 2 * index) / Math.max(item.genes.length, 1) - Math.PI / 2;
-      at[gene.id] = { x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle), gene: gene };
+      ? experiment + item.name + " is the unassigned set (" + total + " genes). WGCNA does not treat it as a module, so it is drawn without edges."
+      : experiment + "Module ID " + item.name + " (arbitrary color label) · " + total + " genes total (" + item.genes.length + " drawn) · " + item.links.length + " adjacency edges." + power;
+    drawEigengene(item);
+    const goRows = item.go || [];
+    if (item.unassigned) {
+      goNote.textContent = "GO enrichment is not run on the unassigned grey set.";
+      goTable.hidden = true;
+    } else if (!goRows.length) {
+      goNote.textContent = current.has_gff
+        ? "No GO term had at least 2 annotated genes in this module."
+        : "No GFF3 with GO terms was supplied for this species.";
+      goTable.hidden = true;
+    } else {
+      goNote.textContent = "One-sided hypergeometric test against all GO-annotated genes kept in this WGCNA run (Benjamini–Hochberg FDR). Full table: wgcna_enrichment.tsv.";
+      goTable.hidden = false;
+      goRows.forEach(function (g) {
+        const row = document.createElement("tr");
+        td(row, g.term);
+        td(row, g.id);
+        td(row, g.x + " / " + g.k, "num");
+        td(row, g.K + " / " + g.N, "num");
+        td(row, g.fold + "×", "num");
+        td(row, g.p, "num");
+        td(row, g.fdr, "num");
+        goBody.appendChild(row);
+      });
+    }
+    (item.hubs || item.genes).forEach(function (g) {
+      const row = document.createElement("tr");
+      td(row, g.name || g.id);
+      td(row, g.id);
+      td(row, g.kME || "", "num");
+      td(row, g.target ? "characterized" : "hub");
+      td(row, g.desc || "—");
+      td(row, g.n_go ? String(g.n_go) : "0", "num");
+      hubsBody.appendChild(row);
     });
     const byId = {};
     item.genes.forEach(function (gene) { byId[gene.id] = gene; });
-    item.links.forEach(function (link) {
-      const from = at[link.a], to = at[link.b];
-      if (!from || !to) return;
-      add(svg, "line", { x1: from.x, y1: from.y, x2: to.x, y2: to.y, stroke: "#5e584e", "stroke-width": String(1 + 3 * link.w), "stroke-opacity": String(0.25 + 0.65 * link.w) });
-    });
-    item.genes.forEach(function (gene) {
-      const spot = at[gene.id];
+    const hasCy = typeof window.cytoscape === "function";
+    if (hasCy) {
+      cyEl.hidden = false;
+      cyBar.hidden = false;
+      svg.hidden = true;
       const fill = colorOf(item.name);
-      add(svg, "circle", { cx: spot.x, cy: spot.y, r: gene.target ? 16 : 11, fill: fill, stroke: gene.target ? "#1c1915" : "#fffdf8", "stroke-width": gene.target ? 2.5 : 1 });
-      const text = add(svg, "text", { x: spot.x, y: spot.y - (gene.target ? 22 : 16), "text-anchor": "middle", "font-size": "12", fill: "#1c1915" });
-      text.textContent = labelOf(gene);
-    });
+      const elements = [];
+      item.genes.forEach(function (gene) {
+        elements.push({
+          data: {
+            id: gene.id,
+            label: labelOf(gene),
+            kme: Math.abs(parseFloat(gene.kME) || 0),
+            kmeText: gene.kME || "—",
+            target: gene.target ? 1 : 0,
+            desc: gene.desc || ""
+          }
+        });
+      });
+      item.links.forEach(function (link, idx) {
+        elements.push({
+          data: { id: "e" + idx, source: link.a, target: link.b, weight: link.w }
+        });
+      });
+      if (cy) { cy.destroy(); cy = null; }
+      cy = window.cytoscape({
+        container: cyEl,
+        elements: elements,
+        style: [
+          {
+            selector: "node",
+            style: {
+              "background-color": fill,
+              "label": "data(label)",
+              "font-size": 11,
+              "font-family": "Avenir Next, Segoe UI, sans-serif",
+              "color": "#1c1915",
+              "text-valign": "top",
+              "text-margin-y": -4,
+              "text-background-color": "#fffdf8",
+              "text-background-opacity": 0.78,
+              "text-background-padding": 2,
+              "width": "mapData(kme, 0, 1, 18, 34)",
+              "height": "mapData(kme, 0, 1, 18, 34)",
+              "border-width": 1.5,
+              "border-color": "#fffdf8"
+            }
+          },
+          {
+            selector: "node[target = 1]",
+            style: {
+              "border-width": 3,
+              "border-color": "#1c1915",
+              "font-weight": "bold",
+              "font-size": 12
+            }
+          },
+          {
+            selector: "edge",
+            style: {
+              "line-color": "#7b7468",
+              "width": "mapData(weight, 0, 1, 1, 4.5)",
+              "opacity": "mapData(weight, 0, 1, 0.25, 0.85)",
+              "curve-style": "bezier"
+            }
+          },
+          { selector: ".faded", style: { "opacity": 0.12 } },
+          { selector: ".hi", style: { "opacity": 1 } }
+        ]
+      });
+      cy.on("tap", "node", function (evt) {
+        const node = evt.target;
+        const d = node.data();
+        const hood = node.closedNeighborhood();
+        cy.elements().addClass("faded").removeClass("hi");
+        hood.removeClass("faded").addClass("hi");
+        cyInfo.textContent = d.label + " (" + d.id + ") · kME=" + d.kmeText + (d.target ? " · characterized" : "") + (d.desc ? " · " + d.desc : "");
+      });
+      cy.on("tap", function (evt) {
+        if (evt.target === cy) {
+          cy.elements().removeClass("faded hi");
+          cyInfo.textContent = "Click a gene to highlight its neighbors; drag nodes, scroll to zoom. Click background to reset.";
+        }
+      });
+      runLayout();
+    } else {
+      cyEl.hidden = true;
+      cyBar.hidden = true;
+      cyInfo.textContent = "Cytoscape.js could not load (offline); showing static circular fallback. Full tables: wgcna_edges.tsv and wgcna_modules.tsv.";
+      svg.hidden = false;
+      const cx = 500, cyc = 320, radius = 230;
+      const at = {};
+      item.genes.forEach(function (gene, index) {
+        const angle = (Math.PI * 2 * index) / Math.max(item.genes.length, 1) - Math.PI / 2;
+        at[gene.id] = { x: cx + radius * Math.cos(angle), y: cyc + radius * Math.sin(angle), gene: gene };
+      });
+      item.links.forEach(function (link) {
+        const from = at[link.a], to = at[link.b];
+        if (!from || !to) return;
+        add(svg, "line", { x1: from.x, y1: from.y, x2: to.x, y2: to.y, stroke: "#5e584e", "stroke-width": String(1 + 3 * link.w), "stroke-opacity": String(0.25 + 0.65 * link.w) });
+      });
+      item.genes.forEach(function (gene) {
+        const spot = at[gene.id];
+        const fill = colorOf(item.name);
+        const circle = add(svg, "circle", { cx: spot.x, cy: spot.y, r: gene.target ? 16 : 11, fill: fill, stroke: gene.target ? "#1c1915" : "#fffdf8", "stroke-width": gene.target ? 2.5 : 1 });
+        const tip = labelOf(gene) + " (" + gene.id + ") · kME=" + (gene.kME || "—") + (gene.desc ? "\n" + gene.desc : "");
+        add(circle, "title", {}, tip);
+        add(svg, "text", { x: spot.x, y: spot.y - (gene.target ? 22 : 16), "text-anchor": "middle", "font-size": "12", fill: "#1c1915" }, labelOf(gene));
+      });
+    }
     item.links.forEach(function (link) {
       const row = document.createElement("tr");
       const left = byId[link.a], right = byId[link.b];
       [labelOf(left || {id: link.a}), labelOf(right || {id: link.b}), link.w.toFixed(2), (left && left.kME) || ""].forEach(function (value, index) {
-        const cell = document.createElement("td");
-        if (index >= 2) cell.className = "num";
-        cell.textContent = value;
-        row.appendChild(cell);
+        td(row, value, index >= 2 ? "num" : "");
       });
       tableBody.appendChild(row);
     });
   }
+  function runLayout() {
+    if (!cy) return;
+    const name = layoutBox.value || "cose";
+    const opts = { name: name, animate: false, padding: 30 };
+    if (name === "cose") {
+      opts.idealEdgeLength = 90;
+      opts.nodeRepulsion = 6000;
+      opts.nodeOverlap = 18;
+      opts.randomize = true;
+    } else if (name === "concentric") {
+      opts.concentric = function (n) { return (n.data("target") ? 2 : 0) + (n.data("kme") || 0); };
+      opts.levelWidth = function () { return 0.35; };
+      opts.minNodeSpacing = 36;
+    }
+    cy.layout(opts).run();
+    cy.fit(undefined, 30);
+  }
+  function xmlEsc(s) {
+    return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function downloadBlob(name, mime, text) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: mime }));
+    a.download = name;
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+  document.getElementById("wgcna-fit").addEventListener("click", function () { if (cy) cy.fit(undefined, 30); });
+  layoutBox.addEventListener("change", runLayout);
+  document.getElementById("wgcna-png").addEventListener("click", function () {
+    const cur = study(), item = moduleOf();
+    if (!cy || !cur || !item) return;
+    const a = document.createElement("a");
+    a.href = cy.png({ bg: "#fffdf8", scale: 2, full: true });
+    a.download = "wgcna_" + cur.id + "_" + item.name + ".png";
+    a.click();
+  });
+  document.getElementById("wgcna-graphml").addEventListener("click", function () {
+    const cur = study(), item = moduleOf();
+    if (!cur || !item) return;
+    const lines = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">',
+      '  <key id="label" for="node" attr.name="label" attr.type="string"/>',
+      '  <key id="module" for="node" attr.name="module" attr.type="string"/>',
+      '  <key id="kME" for="node" attr.name="kME" attr.type="double"/>',
+      '  <key id="is_target" for="node" attr.name="is_target" attr.type="boolean"/>',
+      '  <key id="description" for="node" attr.name="description" attr.type="string"/>',
+      '  <key id="adjacency" for="edge" attr.name="adjacency" attr.type="double"/>',
+      '  <graph id="' + xmlEsc(item.name) + '" edgedefault="undirected">'
+    ];
+    item.genes.forEach(function (g) {
+      lines.push('    <node id="' + xmlEsc(g.id) + '">'
+        + '<data key="label">' + xmlEsc(labelOf(g)) + '</data>'
+        + '<data key="module">' + xmlEsc(item.name) + '</data>'
+        + '<data key="kME">' + (parseFloat(g.kME) || 0) + '</data>'
+        + '<data key="is_target">' + (g.target ? "true" : "false") + '</data>'
+        + '<data key="description">' + xmlEsc(g.desc) + '</data></node>');
+    });
+    item.links.forEach(function (l, i) {
+      lines.push('    <edge id="e' + i + '" source="' + xmlEsc(l.a) + '" target="' + xmlEsc(l.b) + '">'
+        + '<data key="adjacency">' + l.w + '</data></edge>');
+    });
+    lines.push("  </graph>", "</graphml>");
+    downloadBlob("wgcna_" + cur.id + "_" + item.name + ".graphml", "application/graphml+xml", lines.join("\n"));
+  });
   fillModules();
   studyBox.addEventListener("change", function () { fillModules(); draw(); });
   moduleBox.addEventListener("change", draw);
@@ -726,8 +1461,14 @@ def _module_drawing(
     power_rows: list[dict],
     targets: list[dict],
     plan: list[dict],
+    eigengenes: list[dict] | None = None,
+    samples: list[dict] | None = None,
+    annotations: dict[str, dict[str, dict]] | None = None,
+    enrichment: list[dict] | None = None,
 ) -> str:
-    payload = _module_payload(modules, links, power_rows, targets, plan)
+    payload = _module_payload(
+        modules, links, power_rows, targets, plan, eigengenes, samples, annotations, enrichment
+    )
     blob = json.dumps(payload, separators=(",", ":")).replace("<", r"\u003c")
     return _MODULE_SCRIPT.replace("__PAYLOAD__", blob)
 
@@ -740,6 +1481,10 @@ def render(
     targets: list[dict],
     plan: list[dict],
     links: list[dict] | None = None,
+    eigengenes: list[dict] | None = None,
+    samples: list[dict] | None = None,
+    annotations: dict[str, dict[str, dict]] | None = None,
+    enrichment: list[dict] | None = None,
 ) -> str:
     cutoff = groups[0]["min_samples"] if groups else str(DEFAULT_MIN_SAMPLES)
     plan_by = {row.get("study_id") or "": row for row in plan}
@@ -785,6 +1530,32 @@ def render(
             "<th>Study</th><th>Species</th><th>Samples</th><th>Genes kept</th><th>Status</th><th>Power</th><th>Note</th>"
             f"</tr></thead><tbody>{''.join(study_rows)}</tbody></table></div></section>"
         )
+        summary_rows = module_summary_rows(modules, traits, enrichment or [], targets, annotations)
+        overview_html = ""
+        if summary_rows:
+            ov_rows = []
+            for r in summary_rows:
+                mod = r["module"]
+                swatch = f'<span class="mod-dot" style="background:{esc(mod) if mod.isalpha() else "#666"}"></span>'
+                ov_rows.append(
+                    "<tr>"
+                    f"<td>{_study_label(r['study_id'], plan_by)}<small>{esc(r['species_id'])}</small></td>"
+                    f"<td>{swatch}{esc(mod)}</td>"
+                    f"<td>{esc(r['n_genes'])}</td>"
+                    f"<td>{esc(r['n_targets'])}</td>"
+                    f"<td>{esc(r['top_hub_genes'] or '—')}</td>"
+                    f"<td>{esc(r['top_go_terms'] or '—')}</td>"
+                    f"<td>{esc(r['top_correlation'] or '—')}</td>"
+                    "</tr>"
+                )
+            overview_html = (
+                '<section class="panel"><h2>Module overview</h2>'
+                f'<p class="note">{esc(COLOR_ID_NOTE)}</p>'
+                '<div class="scroller"><table><thead><tr>'
+                "<th>Study</th><th>Module ID</th><th>Genes</th><th>Targets</th>"
+                "<th>Top hub genes (kME &amp; annotation)</th><th>Top GO terms</th><th>Strongest class correlation</th>"
+                f"</tr></thead><tbody>{''.join(ov_rows)}</tbody></table></div></section>"
+            )
         gene_rows = []
         for row in modules:
             if row.get("is_target") != "yes":
@@ -807,14 +1578,14 @@ def render(
         if gene_rows:
             genes_html = (
                 '<div class="scroller"><table><thead><tr>'
-                "<th>Gene</th><th>Locus</th><th>Study</th><th>Species</th><th>Module</th><th>kME</th>"
+                "<th>Gene</th><th>Locus</th><th>Study</th><th>Species</th><th>Module ID</th><th>kME</th>"
                 f"</tr></thead><tbody>{''.join(gene_rows)}</tbody></table></div>"
             )
         else:
             genes_html = '<p class="note">No characterized gene was in a WGCNA module table.</p>'
         genes = (
             '<section class="panel"><h2>Characterized genes</h2>'
-            '<p class="note">Module colors are from WGCNA. Grey is the unassigned set. '
+            f'<p class="note">{esc(COLOR_ID_NOTE)} '
             "A characterized gene missing from this table was not among the expressed genes kept for that study.</p>"
             f"{genes_html}</section>"
         )
@@ -825,6 +1596,7 @@ def render(
             label = f"{row.get('study_id') or ''} {row.get('species_id') or ''}".strip()
             trait_bits.append(f"<p class=\"note\">{esc(label)}: {esc(row.get('note') or '')}</p>")
         if numeric:
+            trait_bits.append(_trait_heatmap_html(numeric, plan_by))
             trait_rows = []
             for row in numeric:
                 trait_rows.append(
@@ -839,7 +1611,7 @@ def render(
                 )
             trait_bits.append(
                 '<div class="scroller"><table><thead><tr>'
-                "<th>Study</th><th>Species</th><th>Module</th><th>Class</th><th>Correlation</th><th>p</th>"
+                "<th>Study</th><th>Species</th><th>Module ID</th><th>Class</th><th>Correlation</th><th>p</th>"
                 f"</tr></thead><tbody>{''.join(trait_rows)}</tbody></table></div>"
             )
         if not trait_bits:
@@ -849,13 +1621,16 @@ def render(
             '<p class="note">Each number is the Pearson correlation of that module eigengene with a graft class in the same study.</p>'
             f"{''.join(trait_bits)}</section>"
         )
-        drawing = _module_drawing(modules, links or [], power_rows, targets, plan)
-        body = style + stats + studies + drawing + genes + classes
+        drawing = _module_drawing(
+            modules, links or [], power_rows, targets, plan, eigengenes, samples, annotations, enrichment
+        )
+        body = style + stats + studies + overview_html + drawing + genes + classes
     return page(
         "WGCNA",
         "WGCNA",
         f"One study and one species at a time. A group runs when it has at least {cutoff} samples. "
-        "Smaller groups are listed and skipped. The module drawing uses the WGCNA colors and the signed adjacency at the chosen power. "
+        "Smaller groups are listed and skipped. WGCNA color names are arbitrary module IDs; inspect the "
+        "gene annotations, GO enrichment, and eigengene behavior below to interpret each module. "
         "The Spearman neighborhood stays on the Spearman page.",
         "wgcna",
         body,
@@ -881,9 +1656,13 @@ def main() -> None:
         prepare(args.counts, args.samples, args.out_dir, args.min_samples)
         return
     groups = read_tsv(args.groups)
+    samples = read_tsv(args.samples) if args.samples else []
+    annotations = annotation_maps(args.gff) if args.gff else {}
     targets = read_tsv(args.targets) if args.targets else []
     plan = read_tsv(args.plan) if args.plan else []
     modules, eigengenes, power_rows, traits, links = assemble(groups, args.results, targets)
+    enrichment = enrichment_from(modules, annotations)
+    summary = module_summary_rows(modules, traits, enrichment, targets, annotations)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     write_tsv(out_dir / "wgcna_groups.tsv", groups, GROUP_FIELDS)
@@ -892,7 +1671,16 @@ def main() -> None:
     write_tsv(out_dir / "wgcna_power.tsv", power_rows, POWER_FIELDS)
     write_tsv(out_dir / "wgcna_traits.tsv", traits, TRAIT_FIELDS)
     write_tsv(out_dir / "wgcna_edges.tsv", links, LINK_FIELDS)
-    write_report(out_dir, render(groups, modules, power_rows, traits, targets, plan, links), args.report_dir)
+    write_tsv(out_dir / "wgcna_enrichment.tsv", enrichment, ENRICHMENT_FIELDS)
+    write_tsv(out_dir / "wgcna_module_summary.tsv", summary, SUMMARY_FIELDS)
+    write_report(
+        out_dir,
+        render(
+            groups, modules, power_rows, traits, targets, plan, links,
+            eigengenes=eigengenes, samples=samples, annotations=annotations, enrichment=enrichment,
+        ),
+        args.report_dir,
+    )
 
 
 if __name__ == "__main__":

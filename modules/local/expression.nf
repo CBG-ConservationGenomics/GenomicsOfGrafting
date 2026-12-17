@@ -239,9 +239,58 @@ process DOWNLOAD_EXPRESSION_READS {
         fi
         echo "[download] reusing FASTQs already saved for ${run_accession}" >&2
     else
-        python3 ${py} \\
-            --download-field '${fastq_ftp}' \\
-            --dest "\$dest"
+        # Try NCBI's US AWS S3 mirror first (much faster than ENA from US clusters)
+        # when fasterq-dump is installed, then prefetch, then fall back to ENA.
+        got_fastq=0
+        if command -v fasterq-dump >/dev/null 2>&1; then
+            mkdir -p sra sra_tmp
+            sra_file="sra/${run_accession}.sra"
+            sra_url="https://sra-pub-run-odp.s3.amazonaws.com/sra/${run_accession}/${run_accession}"
+            got_sra=0
+            echo "[download] trying NCBI AWS S3: \$sra_url" >&2
+            if curl -4 -fL --retry 3 --retry-delay 5 --connect-timeout 20 \\
+                --speed-limit 1000 --speed-time 120 -C - -o "\$sra_file" "\$sra_url"; then
+                if [[ -s "\$sra_file" ]]; then
+                    got_sra=1
+                fi
+            else
+                rm -f "\$sra_file"
+            fi
+            if [[ "\$got_sra" -eq 0 ]] && command -v prefetch >/dev/null 2>&1; then
+                echo "[download] S3 unavailable; trying prefetch ${run_accession}" >&2
+                if prefetch --max-size 100G --output-file "\$sra_file" '${run_accession}' 2>&1; then
+                    if [[ -s "\$sra_file" ]]; then
+                        got_sra=1
+                    fi
+                else
+                    rm -f "\$sra_file"
+                fi
+            fi
+            if [[ "\$got_sra" -eq 1 ]]; then
+                echo "[download] unpacking \$sra_file with fasterq-dump (${task.cpus} threads)" >&2
+                if fasterq-dump --split-3 --threads ${task.cpus} --temp sra_tmp --outdir "\$dest" "\$sra_file"; then
+                    fqs=( "\$dest"/*.fastq )
+                    if [[ \${#fqs[@]} -gt 0 ]]; then
+                        if command -v pigz >/dev/null 2>&1; then
+                            pigz -p ${task.cpus} "\${fqs[@]}"
+                        else
+                            gzip "\${fqs[@]}"
+                        fi
+                        printf '%s\\n' "\$sra_url" > "\$dest/download.txt"
+                        got_fastq=1
+                        echo "[download] ${run_accession}: done via NCBI SRA" >&2
+                    fi
+                fi
+            fi
+            rm -rf sra sra_tmp
+        fi
+        if [[ "\$got_fastq" -eq 0 ]]; then
+            rm -f "\$dest"/*.fastq "\$dest"/*.fastq.gz
+            echo "[download] falling back to ENA for ${run_accession}" >&2
+            python3 ${py} \\
+                --download-field '${fastq_ftp}' \\
+                --dest "\$dest"
+        fi
     fi
 
     cat <<-END_VERSIONS > versions.yml
@@ -749,6 +798,7 @@ process WRITE_EXPRESSION_NETWORK {
         : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
+    # Interactive Cytoscape.js view (CoSE/concentric/circle/grid/breadthfirst) with PNG/GraphML export and SVG fallback.
     python3 ${py} \\
         --edges ${edges} \\
         --modules ${modules} \\
@@ -769,13 +819,14 @@ process WRITE_EXPRESSION_NETWORK {
 process WGCNA_EXPRESSION {
     label 'process_high'
     conda "${workflow.projectDir}/../conf/wgcna.yml"
-    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "{wgcna_groups.tsv,wgcna_modules.tsv,wgcna_eigengenes.tsv,wgcna_power.tsv,wgcna_traits.tsv,wgcna_edges.tsv,wgcna.html}"
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "{wgcna_groups.tsv,wgcna_modules.tsv,wgcna_eigengenes.tsv,wgcna_power.tsv,wgcna_traits.tsv,wgcna_edges.tsv,wgcna_enrichment.tsv,wgcna_module_summary.tsv,wgcna.html}"
 
     input:
     path counts
     path samples
     path targets
     path plan
+    path gffs
 
     output:
     path "wgcna_groups.tsv", emit: groups
@@ -784,6 +835,8 @@ process WGCNA_EXPRESSION {
     path "wgcna_power.tsv", emit: power
     path "wgcna_traits.tsv", emit: traits
     path "wgcna_edges.tsv", emit: edges
+    path "wgcna_enrichment.tsv", emit: enrichment
+    path "wgcna_module_summary.tsv", emit: summary
     path "wgcna.html", emit: html
     path "versions.yml", emit: versions
 
@@ -802,6 +855,7 @@ process WGCNA_EXPRESSION {
         : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
+    # Interactive Cytoscape.js module view with PNG/GraphML export, GFF3 annotations, GO enrichment, and eigengene plots.
     python3 ${py} prepare \\
         --counts ${counts} \\
         --samples ${samples} \\
@@ -816,6 +870,8 @@ process WGCNA_EXPRESSION {
     python3 ${py} assemble \\
         --groups prepared/wgcna_groups.tsv \\
         --results prepared/groups \\
+        --samples ${samples} \\
+        --gff ${gffs} \\
         --targets ${targets} \\
         --plan ${plan} \\
         --out-dir . \\

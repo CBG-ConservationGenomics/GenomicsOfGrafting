@@ -12,6 +12,7 @@ from __future__ import annotations
 import gzip
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 
 def open_text_auto(path: str | Path):
@@ -131,6 +132,128 @@ def gene_maps(paths: list[str | Path]) -> dict[str, dict[str, str]]:
         if not path.name.endswith(".gff3"):
             continue
         mapping = gene_of_protein_from_gff(path)
+        if mapping:
+            maps[path.name[: -len(".gff3")]] = mapping
+    return maps
+
+
+_GENERIC_PRODUCTS = {
+    "",
+    "hypothetical protein",
+    "uncharacterized protein",
+    "unknown protein",
+    "protein of unknown function",
+    "expressed protein",
+}
+
+
+def _parse_go_attrs(attrs: str) -> dict[str, str]:
+    """Extract {GO:NNNNNNN: label} from RefSeq go_* and standard Ontology_term/Dbxref attributes."""
+    terms: dict[str, str] = {}
+    for key in ("go_process", "go_function", "go_component"):
+        raw = _attr(attrs, key)
+        if not raw:
+            continue
+        for entry in raw.split(","):
+            parts = unquote(entry).split("|")
+            if len(parts) >= 2:
+                label = parts[0].strip()
+                code = parts[1].strip()
+                if code.startswith("GO:"):
+                    go_id = code
+                elif code.isdigit():
+                    go_id = f"GO:{code.zfill(7)}"
+                else:
+                    continue
+                if label or go_id not in terms:
+                    terms[go_id] = label or go_id
+    for key in ("Ontology_term", "Dbxref"):
+        raw = _attr(attrs, key)
+        if not raw:
+            continue
+        for match in re.finditer(r"GO:\d{7}", unquote(raw)):
+            go_id = match.group(0)
+            terms.setdefault(go_id, go_id)
+    return terms
+
+
+def _resolve_gene(named: str, parent: str, parent_of: dict[str, str], gene_ids: set[str]) -> str:
+    if named:
+        return named
+    node = parent
+    for _ in range(5):
+        if not node or node in gene_ids:
+            break
+        node = parent_of.get(node, "")
+    return _strip_prefix(node) if node else ""
+
+
+def gene_annotations_from_gff(gff_path: str | Path | None) -> dict[str, dict]:
+    """Map each gene name to {symbol, description, go_terms} from a GFF3 file."""
+    if not gff_path:
+        return {}
+    path = Path(gff_path)
+    if not path.is_file() or path.stat().st_size == 0:
+        return {}
+    parent_of: dict[str, str] = {}
+    gene_ids: set[str] = set()
+    records: list[tuple[str, str, str, str, str, dict[str, str]]] = []
+    with open_text_auto(path) as fh:
+        for line in fh:
+            if not line or line.startswith("#"):
+                continue
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 9:
+                continue
+            ftype, attrs = parts[2], parts[8]
+            feature_id = _attr(attrs, "ID")
+            parent = _attr(attrs, "Parent").split(",")[0]
+            if ftype in {"gene", "pseudogene"} and feature_id:
+                gene_ids.add(feature_id)
+            if feature_id and parent:
+                parent_of[feature_id] = parent
+            if ftype not in {"gene", "mRNA", "transcript", "CDS"}:
+                continue
+            locus = _attr(attrs, "locus_tag")
+            symbol = unquote(_attr(attrs, "gene") or _attr(attrs, "Name"))
+            desc = ""
+            for key in ("product", "description", "Note"):
+                val = _attr(attrs, key)
+                if val:
+                    desc = unquote(val).replace("%2C", ",").replace("%3B", ";").strip()
+                    if desc:
+                        break
+            go_terms = _parse_go_attrs(attrs)
+            if not locus and not symbol and not desc and not go_terms:
+                continue
+            named = locus or (_strip_prefix(feature_id) if ftype == "gene" and feature_id else "")
+            records.append((ftype, named, parent, symbol, desc, go_terms))
+    out: dict[str, dict] = {}
+    for ftype, named, parent, symbol, desc, go_terms in records:
+        gene = _resolve_gene(named, parent, parent_of, gene_ids)
+        if not gene:
+            continue
+        entry = out.setdefault(gene, {"symbol": "", "description": "", "go_terms": {}})
+        if symbol and symbol != gene and (not entry["symbol"] or ftype == "gene"):
+            entry["symbol"] = symbol
+        if desc:
+            cur = entry["description"]
+            if not cur or (cur.lower() in _GENERIC_PRODUCTS and desc.lower() not in _GENERIC_PRODUCTS):
+                entry["description"] = desc
+        for go_id, label in go_terms.items():
+            if go_id not in entry["go_terms"] or (entry["go_terms"][go_id] == go_id and label != go_id):
+                entry["go_terms"][go_id] = label
+    return out
+
+
+def annotation_maps(paths: list[str | Path]) -> dict[str, dict[str, dict]]:
+    """Species id (file name before .gff3) to its gene annotation map."""
+    maps: dict[str, dict[str, dict]] = {}
+    for item in paths:
+        path = Path(item)
+        if not path.name.endswith(".gff3"):
+            continue
+        mapping = gene_annotations_from_gff(path)
         if mapping:
             maps[path.name[: -len(".gff3")]] = mapping
     return maps

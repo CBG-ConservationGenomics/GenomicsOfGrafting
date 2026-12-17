@@ -1150,6 +1150,68 @@ class WgcnaGateTest(unittest.TestCase):
         self.assertIn(expression_wgcna.ONE_CLASS_NOTE, text)
         self.assertIn("pickSoftThreshold", text)
 
+    def test_annotations_go_enrichment_and_eigengene_profile(self) -> None:
+        from gff_genes import gene_annotations_from_gff
+
+        gff_text = (
+            "NC_003070.9\tRefSeq\tgene\t1\t100\t.\t+\t.\tID=gene-AT1G01010;gene=NAC001;locus_tag=AT1G01010\n"
+            "NC_003070.9\tRefSeq\tCDS\t1\t100\t.\t+\t0\tID=cds-1;Parent=gene-AT1G01010;locus_tag=AT1G01010;"
+            "product=NAC domain protein;go_process=auxin-activated signaling pathway|0009734||IBA\n"
+            "NC_003070.9\tRefSeq\tgene\t200\t300\t.\t+\t.\tID=gene-AT1G01020;locus_tag=AT1G01020;description=auxin response factor;"
+            "go_process=auxin-activated signaling pathway|0009734||IBA\n"
+            "NC_003070.9\tRefSeq\tgene\t400\t500\t.\t+\t.\tID=gene-AT1G01030;locus_tag=AT1G01030;Note=cell wall peroxidase;Ontology_term=GO:0004601\n"
+            "NC_003070.9\tRefSeq\tgene\t600\t700\t.\t+\t.\tID=gene-AT1G01040;locus_tag=AT1G01040;Note=ribosomal protein;Ontology_term=GO:0003735\n"
+            "NC_003070.9\tRefSeq\tgene\t800\t900\t.\t+\t.\tID=gene-AT1G01050;locus_tag=AT1G01050;Note=ribosomal protein 2;Ontology_term=GO:0003735\n"
+            "NC_003070.9\tRefSeq\tgene\t1000\t1100\t.\t+\t.\tID=gene-AT1G01060;locus_tag=AT1G01060;Note=ribosomal protein 3;Ontology_term=GO:0003735\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            gff = Path(tmp) / "Ath.gff3"
+            gff.write_text(gff_text)
+            ann = {"Ath": gene_annotations_from_gff(gff)}
+        self.assertEqual(ann["Ath"]["AT1G01010"]["symbol"], "NAC001")
+        self.assertEqual(ann["Ath"]["AT1G01010"]["description"], "NAC domain protein")
+        self.assertEqual(ann["Ath"]["AT1G01010"]["go_terms"]["GO:0009734"], "auxin-activated signaling pathway")
+        modules = [
+            {"study_id": "s1", "species_id": "Ath", "gene_id": "AT1G01010", "module": "turquoise", "kME": "0.95", "is_target": "yes"},
+            {"study_id": "s1", "species_id": "Ath", "gene_id": "AT1G01020", "module": "turquoise", "kME": "0.88", "is_target": "no"},
+            {"study_id": "s1", "species_id": "Ath", "gene_id": "AT1G01030", "module": "blue", "kME": "0.80", "is_target": "no"},
+            {"study_id": "s1", "species_id": "Ath", "gene_id": "AT1G01040", "module": "blue", "kME": "0.75", "is_target": "no"},
+            {"study_id": "s1", "species_id": "Ath", "gene_id": "AT1G01050", "module": "blue", "kME": "0.70", "is_target": "no"},
+            {"study_id": "s1", "species_id": "Ath", "gene_id": "AT1G01060", "module": "blue", "kME": "0.65", "is_target": "no"},
+        ]
+        enrichment = expression_wgcna.enrichment_from(modules, ann)
+        self.assertEqual(len(enrichment), 2)
+        turq = next(r for r in enrichment if r["module"] == "turquoise")
+        self.assertEqual(turq["go_id"], "GO:0009734")
+        self.assertEqual(turq["term"], "auxin-activated signaling pathway")
+        self.assertAlmostEqual(float(turq["fold_enrichment"]), 3.0)
+        self.assertAlmostEqual(float(turq["pvalue"]), 1.0 / 15.0, places=5)
+        samples = [
+            {"sample": "r1", "control_class": "homograft", "sampled_side": "scion", "time_value": "6", "time_unit": "HAG"},
+            {"sample": "r2", "control_class": "homograft", "sampled_side": "scion", "time_value": "24", "time_unit": "HAG"},
+        ]
+        eigengenes = [
+            {"study_id": "s1", "species_id": "Ath", "sample": "r1", "module": "turquoise", "eigengene": "-0.4"},
+            {"study_id": "s1", "species_id": "Ath", "sample": "r2", "module": "turquoise", "eigengene": "0.6"},
+        ]
+        groups = [{"study_id": "s1", "species_id": "Ath", "n_samples": "16", "min_samples": "15", "n_genes": "6", "status": "run", "reason": ""}]
+        power = [{"study_id": "s1", "species_id": "Ath", "power": "6", "power_note": ""}]
+        traits = [{"study_id": "s1", "species_id": "Ath", "module": "turquoise", "control_class": "homograft", "correlation": "0.82", "pvalue": "0.001", "n_samples": "16", "note": ""}]
+        html = expression_wgcna.render(
+            groups, modules, power, traits,
+            [{"gene": "NAC001", "species_id": "Ath", "locus_id": "AT1G01010"}],
+            [{"study_id": "s1", "citation": "Study 1"}],
+            eigengenes=eigengenes, samples=samples, annotations=ann, enrichment=enrichment,
+        )
+        self.assertIn("Module overview", html)
+        self.assertIn("arbitrary color names", html)
+        self.assertIn("auxin-activated signaling pathway", html)
+        self.assertIn('id="wgcna-eig"', html)
+        self.assertIn('id="wgcna-cy"', html)
+        self.assertIn("cytoscape@3.30.4", html)
+        self.assertIn("wgcna-graphml", html)
+        self.assertIn("+0.82", html)
+
     def _result(self, directory: Path, study_id: str, species_id: str, traits: list[dict]) -> None:
         directory.mkdir(parents=True)
         common.write_tsv(
