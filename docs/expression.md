@@ -139,6 +139,24 @@ When `control_class` is filled (or `condition` already holds one of the graft cl
 
 `14_expression/wgcna.html` lists the studies that ran, the studies skipped for too few samples, the module of each characterized gene, and the eigengene correlations. The study table has a species column. The module drawing's study menu and the caption under the figure name the species in that experiment. It draws each module: the characterized genes and the highest-kME genes, with edges that are the signed adjacency at the soft-threshold power. Grey is left unlinked. `wgcna_edges.tsv` is that edge list. The same page is copied to `15_curated/wgcna.html`. The Spearman neighborhood stays on `network.html`. The first WGCNA run builds `conf/wgcna.yml`.
 
+### Cross-species comparison
+
+`WGCNA_COMPARE` runs after WGCNA and writes `14_expression/wgcna_compare.html` (also copied to `15_curated/`) plus supplementary tables in `14_expression/wgcna_compare/`. Each study–species network stays a separate dataset. Genes are mapped to orthogroups through the GFF3 protein-to-gene map and the newest `05_orthofinder/OrthoFinder/Results_*/Orthogroups/Orthogroups.tsv` (set `--orthogroups` to choose another; without it, only `selected_orthogroups.tsv` is used).
+
+| Table | Content |
+|---|---|
+| `wgcna_compare_genes.tsv` | Gene, orthogroup, module, kME, candidate status, and ID checks (unassigned singleton, not in orthogroup tables, transcript-like ID, in more than one orthogroup) |
+| `wgcna_compare_datasets.tsv` | Samples, conditions, time points, genes kept, soft-threshold power, filtering, and ID-check counts per network |
+| `wgcna_compare_orthogroups.tsv` | Per orthogroup and network: `in_network`, `excluded_from_expression` (the species has a gene but it was filtered out), or `absent_from_genome`; copies and paralog split |
+| `wgcna_compare_pairs.tsv` | Shared universe, single-copy and multicopy counts, paralog splits, and excluded/absent counts for each network pair |
+| `wgcna_compare_overlap.tsv` | Every module pair: unique-orthogroup sizes, shared count, Jaccard, hypergeometric p against the pairwise universe, BH FDR |
+| `wgcna_compare_correspondence.tsv` | one-to-one, split, merge, or no correspondence for each module (FDR < 0.05, at least 3 shared orthogroups) |
+| `wgcna_compare_candidates.tsv` | Candidate orthogroup × network: copies, modules, kME, paralog divergence, and corresponding module pairs. `--wgcna_focal_genes` (default `DOF5.6`) is listed first |
+| `wgcna_compare_panels.tsv`, `_panel_nodes.tsv`, `_panel_edges.tsv` | Aligned panels for the top `--wgcna_compare_max_panels` correspondences: shared orthogroup coordinates, signed adjacency edges (top 3 partners per node, same rule in both networks), and missing nodes |
+| `wgcna_compare_preservation.tsv` | `WGCNA::modulePreservation` Zsummary, Zdensity, Zconnectivity, and medianRank for each reference/test pair, with `single_copy` and `og_sum` feature sets (`--wgcna_preservation_permutations`, default 50; 0 skips) |
+
+The page shows the module-overlap heatmap first, then the candidate table, aligned panels, the preservation heatmap with a single-copy versus summed-orthogroup sensitivity check, and an evidence table that keeps shared membership, preserved connectivity, and the experimental response separate.
+
 ## Promoters
 
 The chromosome FASTA is downloaded with the proteome and published as `01_raw_proteomes/<species>.genome.fna`, next to `<species>.gff3`. NCBI species take it from the same Datasets package as the GFF. Tomato and N. benthamiana use the Sol Genomics assemblies named by their gene models. A proteome that was fetched before this file existed is left in place; the next `main.nf -resume` downloads only the chromosome FASTA.

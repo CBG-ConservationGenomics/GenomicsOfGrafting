@@ -496,6 +496,7 @@ _PAGE = r"""<!DOCTYPE html>
       <a href="timecourse.html">Time courses</a>
       <a href="network.html">Spearman</a>
       <a href="wgcna.html">WGCNA</a>
+      <a href="wgcna_compare.html">WGCNA compare</a>
     </nav>
   </div>
 </header>

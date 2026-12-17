@@ -723,6 +723,32 @@ class SummaryTest(unittest.TestCase):
 
 
 class HeatmapTest(unittest.TestCase):
+    def test_headers_link_runs_and_describe_samples(self) -> None:
+        counts = {"AT1G01010": {"SRR6312297": 50.0, "SRR6312298": 10.0}}
+        samples = ["SRR6312297", "SRR6312298"]
+        sheet = [
+            {"sample": "SRR6312297", "study_id": "melnyk2018", "species_id": "Ath", "condition": ""},
+            {"sample": "SRR6312298", "study_id": "melnyk2018", "species_id": "Ath", "condition": ""},
+        ]
+        manifest = [
+            {"run_accession": "SRR6312297", "sample_title": "Col-0 graft junction 24 HAG rep1",
+             "control_class": "", "time_value": "", "time_unit": ""},
+            {"run_accession": "SRR6312298", "sample_title": "intact hypocotyl rep2",
+             "control_class": "homograft", "time_value": "24", "time_unit": "h", "sampled_side": "scion"},
+        ]
+        catalog = [{"study_id": "melnyk2018", "combinations": "Arabidopsis thaliana Col-0 self-graft",
+                    "timepoints": "6-240 HAG", "accessions": "GSE107203;PRJNA419306"}]
+        targets = [{"gene": "WOX4", "species_id": "Ath", "locus_id": "AT1G01010", "Orthogroup": "OG1"}]
+        plan = [{"study_id": "melnyk2018", "citation": "Melnyk 2018", "accessions": "GSE107203;PRJNA419306"}]
+        html = expression_heatmap.render(counts, samples, sheet, targets, plan, manifest, catalog)
+        self.assertIn('href="https://www.ncbi.nlm.nih.gov/sra/SRR6312297"', html)
+        self.assertIn("Col-0 graft junction 24 HAG rep1", html)
+        self.assertIn("homograft · 24 h · scion", html)
+        self.assertIn('title="SRR6312298: intact hypocotyl rep2"', html)
+        self.assertIn('href="https://www.ncbi.nlm.nih.gov/bioproject/PRJNA419306"', html)
+        self.assertIn('href="https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE107203"', html)
+        self.assertIn("Arabidopsis thaliana Col-0 self-graft; 6-240 HAG", html)
+
     def test_each_experiment_gets_its_own_genes(self) -> None:
         counts = {
             "AT1G01010": {"s1": 100.0, "s2": 0.0, "s3": 0.0, "s4": 0.0},

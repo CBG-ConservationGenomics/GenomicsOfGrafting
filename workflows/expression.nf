@@ -39,6 +39,10 @@ params.expression_upstream          = 1500
 params.expression_min_correlation   = 0.7
 params.expression_min_samples       = 6
 params.wgcna_min_samples            = 15
+params.wgcna_focal_genes            = 'DOF5.6'
+params.wgcna_compare_max_panels     = 6
+params.wgcna_preservation_permutations = 50
+params.orthogroups                  = null
 params.download_reads               = false
 params.expression_studies           = ''
 params.quantify                     = false
@@ -70,6 +74,7 @@ include { WRITE_EXPRESSION_HEATMAP  } from '../modules/local/expression'
 include { WRITE_EXPRESSION_TIMECOURSE } from '../modules/local/expression'
 include { WRITE_EXPRESSION_NETWORK  } from '../modules/local/expression'
 include { WGCNA_EXPRESSION          } from '../modules/local/expression'
+include { WGCNA_COMPARE             } from '../modules/local/expression'
 include { WRITE_CANDIDATE_PAGE      } from '../modules/local/write_candidate_page'
 
 workflow {
@@ -119,6 +124,40 @@ workflow {
     }
 
     PREPARE_EXPRESSION_TARGETS(crosswalk, families, gffFiles ? gffFiles.values().toList() : [empty])
+
+    // Full OrthoFinder table (plus unassigned genes) for the cross-species WGCNA comparison.
+    def orthoTables = []
+    if (params.orthogroups) {
+        def given = file(params.orthogroups.toString())
+        if (!given.exists()) {
+            error "Orthogroups table not found: ${given}"
+        }
+        orthoTables << given
+        def extra = file("${given.parent}/Orthogroups_UnassignedGenes.tsv")
+        if (extra.exists()) orthoTables << extra
+    } else {
+        def ofRoot = file("${outRoot}/05_orthofinder/OrthoFinder")
+        def found = []
+        if (ofRoot.isDirectory()) {
+            ofRoot.eachFile { item ->
+                def table = file("${item}/Orthogroups/Orthogroups.tsv")
+                if (item.isDirectory() && item.name.startsWith('Results_') && table.exists() && table.size() > 0) {
+                    found << table
+                }
+            }
+        }
+        if (found) {
+            def newest = found.sort { it.lastModified() }[-1]
+            orthoTables << newest
+            def extra = file("${newest.parent}/Orthogroups_UnassignedGenes.tsv")
+            if (extra.exists()) orthoTables << extra
+        }
+    }
+    if (orthoTables) {
+        log.info "WGCNA compare maps genes with ${orthoTables[0]}."
+    } else {
+        log.info "No Orthogroups.tsv under ${outRoot}/05_orthofinder; WGCNA compare uses the selected orthogroups only. Set --orthogroups for all orthogroups."
+    }
     // One file feeds the plan, the analyses, and the summary.
     ch_targets = PREPARE_EXPRESSION_TARGETS.out.targets
     PLAN_EXPRESSION_STUDIES(ch_targets, catalog, speciesYaml)
@@ -126,6 +165,8 @@ workflow {
 
     def quantCounts = null
     def quantSamples = null
+    // Sample titles and curated design for the heatmap column headers.
+    def ch_heat_manifest = Channel.value(params.sample_manifest ? file(params.sample_manifest) : empty)
     if (params.download_reads) {
         RESOLVE_EXPRESSION_RUNS(ch_plan)
         def ch_run_table = RESOLVE_EXPRESSION_RUNS.out.runs
@@ -136,6 +177,9 @@ workflow {
             .set { ch_runs }
         DOWNLOAD_EXPRESSION_READS(ch_runs)
         WRITE_SAMPLE_MANIFEST(ch_run_table, ch_plan)
+        if (!params.sample_manifest) {
+            ch_heat_manifest = WRITE_SAMPLE_MANIFEST.out.manifest
+        }
         FASTQC_EXPRESSION(DOWNLOAD_EXPRESSION_READS.out.reads)
         if (params.quantify) {
             // Every run is aligned to the genome of each partner with STAR and counted with featureCounts.
@@ -248,22 +292,34 @@ workflow {
         }
         DIFFERENTIAL_EXPRESSION(file(params.counts), file(params.samples), ch_targets)
         EXPRESSION_NETWORK(file(params.counts), file(params.samples), ch_targets)
-        WRITE_EXPRESSION_HEATMAP(file(params.counts), file(params.samples), ch_targets, ch_plan)
+        WRITE_EXPRESSION_HEATMAP(file(params.counts), file(params.samples), ch_targets, ch_plan, ch_heat_manifest, catalog)
         WRITE_EXPRESSION_TIMECOURSE(file(params.counts), file(params.samples), ch_targets, ch_plan)
         ch_de = DIFFERENTIAL_EXPRESSION.out.results
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
         WGCNA_EXPRESSION(file(params.counts), file(params.samples), ch_targets, ch_plan, gffFiles ? gffFiles.values().toList() : [empty])
+        WGCNA_COMPARE(
+            WGCNA_EXPRESSION.out.modules, WGCNA_EXPRESSION.out.groups, WGCNA_EXPRESSION.out.power,
+            WGCNA_EXPRESSION.out.traits, WGCNA_EXPRESSION.out.matrices,
+            file(params.samples), ch_targets, ch_plan, families,
+            orthoTables ?: [empty], gffFiles ? gffFiles.values().toList() : [empty]
+        )
         log.info "WGCNA runs one study at a time when that study has at least ${params.wgcna_min_samples} samples. A smaller study is skipped."
     } else if (quantCounts) {
         DIFFERENTIAL_EXPRESSION(quantCounts, quantSamples, ch_targets)
         EXPRESSION_NETWORK(quantCounts, quantSamples, ch_targets)
-        WRITE_EXPRESSION_HEATMAP(quantCounts, quantSamples, ch_targets, ch_plan)
+        WRITE_EXPRESSION_HEATMAP(quantCounts, quantSamples, ch_targets, ch_plan, ch_heat_manifest, catalog)
         WRITE_EXPRESSION_TIMECOURSE(quantCounts, quantSamples, ch_targets, ch_plan)
         ch_de = DIFFERENTIAL_EXPRESSION.out.results
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
         WGCNA_EXPRESSION(quantCounts, quantSamples, ch_targets, ch_plan, gffFiles ? gffFiles.values().toList() : [empty])
+        WGCNA_COMPARE(
+            WGCNA_EXPRESSION.out.modules, WGCNA_EXPRESSION.out.groups, WGCNA_EXPRESSION.out.power,
+            WGCNA_EXPRESSION.out.traits, WGCNA_EXPRESSION.out.matrices,
+            quantSamples, ch_targets, ch_plan, families,
+            orthoTables ?: [empty], gffFiles ? gffFiles.values().toList() : [empty]
+        )
         log.info "Contrasts use gene_counts.tsv. A run is tested only after its control_class is filled in sample_manifest.tsv."
         log.info "WGCNA runs one study at a time when that study has at least ${params.wgcna_min_samples} samples. A smaller study is skipped."
     } else {

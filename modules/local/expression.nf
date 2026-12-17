@@ -694,6 +694,8 @@ process WRITE_EXPRESSION_HEATMAP {
     path samples
     path targets
     path plan
+    path manifest, stageAs: 'in/manifest.tsv'
+    path catalog, stageAs: 'in/catalog.tsv'
 
     output:
     path "expression.html", emit: html
@@ -711,11 +713,14 @@ process WRITE_EXPRESSION_HEATMAP {
     """
     set -euo pipefail
     # Uses the colorblind-safe viridis palette with luminance-checked text contrast and a scale bar.
+    # Column headers link each SRA run to NCBI with a short sample description; studies link their BioProject/GEO pages.
     python3 ${py} \\
         --counts ${counts} \\
         --samples ${samples} \\
         --targets ${targets} \\
         --plan ${plan} \\
+        --manifest in/manifest.tsv \\
+        --catalog in/catalog.tsv \\
         --out expression.html \\
         --report-dir ${reportDir}
 
@@ -838,6 +843,7 @@ process WGCNA_EXPRESSION {
     path "wgcna_enrichment.tsv", emit: enrichment
     path "wgcna_module_summary.tsv", emit: summary
     path "wgcna.html", emit: html
+    path "prepared/groups", emit: matrices
     path "versions.yml", emit: versions
 
     script:
@@ -875,6 +881,78 @@ process WGCNA_EXPRESSION {
         --targets ${targets} \\
         --plan ${plan} \\
         --out-dir . \\
+        --report-dir ${reportDir}
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        r-wgcna: \$(Rscript -e 'suppressPackageStartupMessages(library(WGCNA)); cat(as.character(packageVersion("WGCNA")))')
+    END_VERSIONS
+    """
+}
+
+process WGCNA_COMPARE {
+    label 'process_high'
+    conda "${workflow.projectDir}/../conf/wgcna.yml"
+    publishDir "${params.outdir}/14_expression/wgcna_compare", mode: 'copy', pattern: "wgcna_compare_*.tsv"
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "wgcna_compare.html"
+
+    input:
+    path modules, stageAs: 'in/wgcna_modules.tsv'
+    path groups, stageAs: 'in/wgcna_groups.tsv'
+    path power, stageAs: 'in/wgcna_power.tsv'
+    path traits, stageAs: 'in/wgcna_traits.tsv'
+    path matrices, stageAs: 'groups'
+    path samples, stageAs: 'in/samples.tsv'
+    path targets, stageAs: 'in/targets.tsv'
+    path plan, stageAs: 'in/plan.tsv'
+    path families, stageAs: 'in/families.tsv'
+    path orthogroups, stageAs: 'orthogroups/*'
+    path gffs, stageAs: 'gff/*'
+
+    output:
+    path "wgcna_compare_*.tsv", emit: tables
+    path "wgcna_compare.html", emit: html
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_wgcna_compare.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_wgcna_compare.py")
+    }
+    def rscript = file("${workflow.projectDir}/bin/expression_wgcna_preservation.R")
+    if (!rscript.exists()) {
+        rscript = file("${workflow.projectDir}/../bin/expression_wgcna_preservation.R")
+    }
+    def outdirText = params.outdir.toString()
+    def reportDir = outdirText.startsWith("/")
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
+    """
+    set -euo pipefail
+    # Cross-species WGCNA: orthogroup mapping, module overlap, candidate table, aligned panels, modulePreservation.
+    shopt -s nullglob
+    python3 ${py} prepare \\
+        --modules in/wgcna_modules.tsv \\
+        --groups in/wgcna_groups.tsv \\
+        --power in/wgcna_power.tsv \\
+        --matrices groups \\
+        --samples in/samples.tsv \\
+        --targets in/targets.tsv \\
+        --families in/families.tsv \\
+        --orthogroups orthogroups/* \\
+        --gff gff/* \\
+        --focal '${params.wgcna_focal_genes}' \\
+        --max-panels ${params.wgcna_compare_max_panels} \\
+        --out-dir .
+    Rscript ${rscript} \\
+        --plan preservation/preservation_plan.tsv \\
+        --out wgcna_compare_preservation.tsv \\
+        --threads ${task.cpus} \\
+        --permutations ${params.wgcna_preservation_permutations}
+    python3 ${py} render \\
+        --dir . \\
+        --traits in/wgcna_traits.tsv \\
+        --plan in/plan.tsv \\
         --report-dir ${reportDir}
 
     cat <<-END_VERSIONS > versions.yml

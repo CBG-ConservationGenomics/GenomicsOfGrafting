@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 from pathlib import Path
 
 from expression_common import locus_key, read_tsv
@@ -57,6 +58,10 @@ _EXTRA = f"""
   .heat-missing {{
     display: inline-flex; align-items: center; gap: 0.35rem; margin-left: 0.5rem;
   }}
+  table.expr th.sample a {{ color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }}
+  table.expr th.sample a:hover {{ color: var(--green); }}
+  table.expr th.sample small.term {{ color: var(--ink); max-width: 9rem; white-space: normal; }}
+  .study-links a {{ margin-right: 0.6rem; }}
   .heat-swatch {{
     display: inline-block; width: 0.95rem; height: 0.95rem; line-height: 0.95rem;
     text-align: center; border-radius: 2px; background: #ece8e1; color: #7e776c;
@@ -72,6 +77,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--samples", required=True)
     parser.add_argument("--targets", required=True)
     parser.add_argument("--plan", default="")
+    parser.add_argument("--manifest", default="", help="sample_manifest.tsv: sample titles and curated design per run")
+    parser.add_argument("--catalog", default="", help="graft_junction_rnaseq.tsv: study description and accessions")
     parser.add_argument("--out", required=True)
     parser.add_argument("--report-dir", default="", help="Curated report directory; its nav gains an Expression link")
     return parser.parse_args()
@@ -112,8 +119,12 @@ def experiments(
     sheet: list[dict],
     targets: list[dict],
     plan: list[dict],
+    manifest: list[dict] | None = None,
+    catalog: list[dict] | None = None,
 ) -> list[dict]:
     by_sample = {row.get("sample") or "": row for row in sheet}
+    by_run = {(row.get("run_accession") or "").strip(): row for row in (manifest or [])}
+    catalog_by = {(row.get("study_id") or "").strip(): row for row in (catalog or [])}
     grouped: dict[tuple[str, str], list[str]] = {}
     for sample in samples:
         meta = by_sample.get(sample, {})
@@ -146,6 +157,8 @@ def experiments(
                 genes.append(target)
         genes.sort(key=lambda target: ((target.get("gene") or "").lower(), target.get("locus_id") or ""))
         info = plan_by.get(study, {})
+        study_row = catalog_by.get(study, {})
+        accessions = info.get("accessions") or study_row.get("accessions") or ""
         panels.append(
             {
                 "study_id": study,
@@ -154,11 +167,63 @@ def experiments(
                 "sampling": info.get("sampling") or "",
                 "samples": cols,
                 "meta": [by_sample.get(sample, {}) for sample in cols],
+                "runs": [by_run.get(sample, {}) for sample in cols],
+                "accessions": [a.strip() for a in re.split(r"[;,\s]+", accessions) if a.strip()],
+                "description": "; ".join(
+                    part for part in (study_row.get("combinations") or "", study_row.get("timepoints") or "") if part.strip()
+                ),
                 "libraries": libraries,
                 "genes": genes,
             }
         )
     return panels
+
+
+_RUN_RE = re.compile(r"^[SED]RR\d+$")
+
+
+def accession_url(accession: str) -> str:
+    """NCBI page for a run, BioProject, GEO series, or SRA study accession."""
+    token = (accession or "").strip()
+    if _RUN_RE.match(token) or re.match(r"^[SED]R[PSX]\d+$", token):
+        return f"https://www.ncbi.nlm.nih.gov/sra/{token}"
+    if re.match(r"^PRJ[A-Z]{1,2}\d+$", token):
+        return f"https://www.ncbi.nlm.nih.gov/bioproject/{token}"
+    if re.match(r"^GS[EM]\d+$", token):
+        return f"https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc={token}"
+    if re.match(r"^SAM[NED][A-Z]?\d+$", token):
+        return f"https://www.ncbi.nlm.nih.gov/biosample/{token}"
+    return ""
+
+
+def _link(accession: str, text: str = "") -> str:
+    url = accession_url(accession)
+    label = esc(text or accession)
+    if not url:
+        return label
+    return f'<a href="{esc(url)}" target="_blank" rel="noopener" title="Open {esc(accession)} at NCBI">{label}</a>'
+
+
+def sample_term(meta: dict, manifest_row: dict) -> str:
+    """Short description of one run: curated graft class, time, side, and tissue, else the submitter's title."""
+    merged = {**manifest_row, **{k: v for k, v in meta.items() if (v or "").strip()}}
+    bits = []
+    control = (merged.get("condition") or merged.get("control_class") or "").strip()
+    if control:
+        bits.append(control.replace("_", " "))
+    time_value = (merged.get("time_value") or "").strip()
+    if time_value:
+        unit = (merged.get("time_unit") or "").strip()
+        bits.append(f"{time_value} {unit}".strip())
+    side = (merged.get("sampled_side") or "").strip()
+    if side and side not in {"union", "junction", "both"}:
+        bits.append(side)
+    tissue = (merged.get("tissue_class") or "").strip()
+    if tissue and len(bits) < 3:
+        bits.append(tissue.replace("_", " "))
+    if bits:
+        return " · ".join(bits)
+    return (merged.get("sample_title") or "").strip()
 
 
 def heat_color(fraction: float) -> tuple[int, int, int]:
@@ -224,10 +289,15 @@ def heatmap_html(panel: dict, counts: dict[str, dict[str, float]]) -> str:
     low = min(measured) if measured else 0.0
     high = max(measured) if measured else 1.0
     headers = []
-    for sample, meta in zip(panel["samples"], panel["meta"]):
-        condition = (meta.get("condition") or "").strip()
-        label = condition or sample
-        headers.append(f'<th class="sample" title="{esc(sample)}">{esc(label)}<small>{esc(sample)}</small></th>')
+    for sample, meta, run_row in zip(panel["samples"], panel["meta"], panel.get("runs") or [{}] * len(panel["samples"])):
+        term = sample_term(meta, run_row)
+        title = (run_row.get("sample_title") or "").strip()
+        tip = f"{sample}: {title}" if title and title != sample else sample
+        short = term if len(term) <= 40 else term[:38] + "…"
+        headers.append(
+            f'<th class="sample" title="{esc(tip)}">{_link(sample)}'
+            f'<small class="term">{esc(short) if short else "&nbsp;"}</small></th>'
+        )
     body = []
     for gene in panel["genes"]:
         key = locus_key(gene.get("locus_id") or "")
@@ -275,15 +345,23 @@ def heatmap_html(panel: dict, counts: dict[str, dict[str, float]]) -> str:
     anchor = panel["study_id"]
     if panel["species_id"]:
         anchor = f"{anchor}-{panel['species_id']}"
+    about = ""
+    if panel.get("description"):
+        about += f'<p class="note"><b>Study:</b> {esc(panel["description"])}</p>'
+    links = [_link(acc) for acc in panel.get("accessions") or [] if accession_url(acc)]
+    if links:
+        about += f'<p class="note study-links"><b>NCBI:</b> {" ".join(links)}</p>'
     return (
         f'<section class="panel" id="{esc(anchor)}">'
         f"<h2>{esc(heading)}</h2>"
-        f'<p class="note">{esc(note)}</p>{table}</section>'
+        f"{about}"
+        f'<p class="note">{esc(note)} Each column header is the SRA run (linked to NCBI) and its graft class, time, '
+        f"and side when curated, or the submitter's sample title otherwise.</p>{table}</section>"
     )
 
 
-def render(counts, samples, sheet, targets, plan) -> str:
-    panels = experiments(counts, samples, sheet, targets, plan)
+def render(counts, samples, sheet, targets, plan, manifest=None, catalog=None) -> str:
+    panels = experiments(counts, samples, sheet, targets, plan, manifest, catalog)
     shown = sum(1 for panel in panels if panel["genes"])
     stats = (
         '<section class="stats">'
@@ -310,7 +388,15 @@ def render(counts, samples, sheet, targets, plan) -> str:
 def main() -> None:
     args = parse_args()
     counts, samples = load_counts(args.counts)
-    html = render(counts, samples, read_tsv(args.samples), read_tsv(args.targets), read_tsv(args.plan))
+    html = render(
+        counts,
+        samples,
+        read_tsv(args.samples),
+        read_tsv(args.targets),
+        read_tsv(args.plan),
+        read_tsv(args.manifest) if args.manifest else [],
+        read_tsv(args.catalog) if args.catalog else [],
+    )
     dest = Path(args.out)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(html)
