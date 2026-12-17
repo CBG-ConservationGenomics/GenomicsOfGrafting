@@ -488,6 +488,190 @@ def _panel(item: dict, citations: dict[str, str], max_gap: float) -> str:
     )
 
 
+_OKABE_ITO = (
+    "#0072B2",  # blue
+    "#D55E00",  # vermilion
+    "#009E73",  # bluish green
+    "#CC79A7",  # reddish purple
+    "#E69F00",  # orange
+    "#56B4E9",  # sky blue
+    "#333333",  # charcoal
+    "#F0E442",  # yellow
+)
+_SERIES_COLORS = {
+    ("intact", "both"): "#333333",
+    ("intact", ""): "#333333",
+    ("homograft", "scion"): "#0072B2",
+    ("homograft", "rootstock"): "#56B4E9",
+    ("homograft", "both"): "#0072B2",
+    ("homograft", ""): "#0072B2",
+    ("wound", "scion"): "#D55E00",
+    ("wound", "rootstock"): "#E69F00",
+    ("wound", "both"): "#D55E00",
+    ("wound", ""): "#D55E00",
+    ("compatible_heterograft", "scion"): "#009E73",
+    ("compatible_heterograft", "rootstock"): "#009E73",
+    ("incompatible_heterograft", "scion"): "#CC79A7",
+    ("incompatible_heterograft", "rootstock"): "#CC79A7",
+}
+_CONTROL_ORDER = {
+    "homograft": 0,
+    "compatible_heterograft": 1,
+    "incompatible_heterograft": 2,
+    "wound": 3,
+    "intact": 4,
+}
+
+
+def _series_color(control: str, side: str, index: int) -> str:
+    return _SERIES_COLORS.get((control, side)) or _OKABE_ITO[index % len(_OKABE_ITO)]
+
+
+def _series_label(item: dict) -> str:
+    bits = [bit for bit in (item["control"], item["side"]) if bit]
+    return " · ".join(bits) if bits else "all samples"
+
+
+def _single_chart(items: list[dict]) -> str:
+    """Plot mean log2(CPM + 1) across measured hours for one gene in one study."""
+    hours = sorted({point["hour"] for item in items for point in item["points"]})
+    values = [point["mean"] for item in items for point in item["points"]]
+    if not hours:
+        return ""
+    low_h, high_h = hours[0], hours[-1]
+    if high_h == low_h:
+        high_h = low_h + 1
+    low_y, high_y = min(values), max(values)
+    if high_y - low_y < 0.5:
+        mid = (low_y + high_y) / 2
+        low_y, high_y = max(0.0, mid - 0.5), mid + 0.5
+    else:
+        pad = (high_y - low_y) * 0.08
+        low_y = max(0.0, low_y - pad)
+        high_y = high_y + pad
+    width, height = 720, 220
+    left, right, top, bottom = 52, 18, 16, 36
+
+    def x_of(hour: float) -> float:
+        return left + (hour - low_h) / (high_h - low_h) * (width - left - right)
+
+    def y_of(val: float) -> float:
+        return top + (high_y - val) / (high_y - low_y) * (height - top - bottom)
+
+    parts = [
+        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{esc(items[0]["gene"] or items[0]["locus"])} time course">'
+    ]
+    # Horizontal guide lines and y-axis ticks (log2(CPM + 1)).
+    for tick in (low_y, (low_y + high_y) / 2, high_y):
+        y = y_of(tick)
+        parts.append(
+            f'<line x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}" '
+            'stroke="#e6dfd3" stroke-width="1"/>'
+        )
+        parts.append(
+            f'<text x="{left - 6}" y="{y + 3.5:.1f}" text-anchor="end" font-size="10.5" fill="#5e584e">{tick:.1f}</text>'
+        )
+    parts.append(
+        f'<text x="12" y="{(top + height - bottom) / 2:.1f}" text-anchor="middle" font-size="10" '
+        f'fill="#5e584e" transform="rotate(-90 12 {(top + height - bottom) / 2:.1f})">log2(CPM + 1)</text>'
+    )
+    ordered = sorted(
+        items,
+        key=lambda item: (_CONTROL_ORDER.get(item["control"], 9), item["control"], item["side"]),
+    )
+    legend = []
+    for idx, item in enumerate(ordered):
+        color = _series_color(item["control"], item["side"], idx)
+        label = _series_label(item)
+        dash = ' stroke-dasharray="5,3"' if item["side"] == "rootstock" else ""
+        pts = item["points"]
+        for prev, nxt in zip(pts, pts[1:]):
+            parts.append(
+                f'<line x1="{x_of(prev["hour"]):.1f}" y1="{y_of(prev["mean"]):.1f}" '
+                f'x2="{x_of(nxt["hour"]):.1f}" y2="{y_of(nxt["mean"]):.1f}" '
+                f'stroke="{color}" stroke-width="2"{dash}/>'
+            )
+        for pt in pts:
+            tip = f"{label} · {format_hour(pt['hour'])} h · log2(CPM+1) {pt['mean']:.2f} (n={pt['n']})"
+            parts.append(
+                f'<circle cx="{x_of(pt["hour"]):.1f}" cy="{y_of(pt["mean"]):.1f}" r="4" fill="{color}">'
+                f"<title>{esc(tip)}</title></circle>"
+            )
+        legend.append(f'<span><i style="background:{color}"></i>{esc(label)}</span>')
+    for hour in hours:
+        parts.append(
+            f'<text x="{x_of(hour):.1f}" y="{height - 10}" text-anchor="middle" font-size="10.5" fill="#5e584e">{esc(format_hour(hour))}</text>'
+        )
+    parts.append("</svg>")
+    return f'<p class="legend-pills">{"".join(legend)}</p>' + "".join(parts)
+
+
+def _single_species_body(series: list[dict], citations: dict[str, str], min_shared: int) -> str:
+    grouped: dict[tuple[str, str, str, str], list[dict]] = defaultdict(list)
+    for item in series:
+        grouped[(item["orthogroup"], item["locus"], item["study"], item["species"])].append(item)
+    panels = []
+    table_rows = []
+    for (orthogroup, locus, study, species), items in sorted(
+        grouped.items(),
+        key=lambda entry: ((entry[1][0]["gene"] or entry[0][1]).lower(), entry[0][1], entry[0][2], entry[0][3]),
+    ):
+        all_hours = sorted({pt["hour"] for item in items for pt in item["points"]})
+        if len(all_hours) < 2:
+            continue
+        first = items[0]
+        gene = first["gene"] or locus
+        study_label = citations.get(study, study)
+        graft = graft_label(first)
+        best_pt = max(
+            ((pt, item) for item in items for pt in item["points"]),
+            key=lambda pair: (pair[0]["mean"], -pair[0]["hour"]),
+        )
+        peak_val = f"{best_pt[0]['mean']:.2f}"
+        peak_h = format_hour(best_pt[0]["hour"])
+        peak_label = _series_label(best_pt[1])
+        hours_text = ", ".join(format_hour(h) for h in all_hours)
+        table_rows.append(
+            "<tr>"
+            f"<td>{esc(orthogroup)}</td>"
+            f"<td>{esc(gene)}<br><small>{esc(locus)}</small></td>"
+            f"<td>{esc(graft)}</td>"
+            f"<td>{esc(study_label)}</td>"
+            f"<td>{len(items)}</td>"
+            f"<td>{esc(hours_text)}</td>"
+            f"<td>{peak_val} at {esc(peak_h)} h ({esc(peak_label)})</td>"
+            "</tr>"
+        )
+        title = f"{orthogroup} · {gene}" if orthogroup else gene
+        note = (
+            f"{graft} ({study_label}) · {locus}. "
+            f"Mean log2(CPM + 1) across replicates on measured hours {hours_text}. "
+            f"Dashed lines mark rootstock-side series."
+        )
+        panels.append(
+            '<section class="panel">'
+            f"<h2>{esc(title)}</h2>"
+            f'<p class="note">{esc(note)}</p>'
+            f"{_single_chart(items)}</section>"
+        )
+    notice = (
+        '<section class="panel"><p class="note">No orthogroup has two species with at least '
+        f"{min_shared} hours that both studies measured, in the same control class and sampled side. "
+        "Showing single-species mean log2(CPM + 1) profiles below (add a second species with overlapping "
+        "hours for cross-species Spearman comparisons).</p></section>"
+    )
+    if not panels:
+        return notice
+    summary = (
+        '<section class="panel"><h2>Single-species profiles</h2>'
+        '<div class="scroller"><table><thead><tr>'
+        "<th>Orthogroup</th><th>Gene</th><th>Graft</th><th>Study</th>"
+        "<th>Series</th><th>Hours (h)</th><th>Peak log2(CPM + 1)</th>"
+        f"</tr></thead><tbody>{''.join(table_rows)}</tbody></table></div></section>"
+    )
+    return notice + summary + "".join(panels)
+
+
 def render(series: list[dict], rows: list[dict], plan: list[dict], max_gap: float, min_shared: int) -> str:
     citations = {}
     for row in plan:
@@ -501,16 +685,15 @@ def render(series: list[dict], rows: list[dict], plan: list[dict], max_gap: floa
         f"An open circle is a straight line between neighboring samples at most {gap} hours apart. "
         "It is not in the correlation. A longer gap is left open, and no value is added outside the measured span."
     )
+    footer = "Counts are not pooled across studies. The correlation is the similarity of the two shapes, not a shared fold change."
     if not series:
         body = (
             '<section class="panel"><p class="note">No sample has both time_value and time_unit. '
             "Use hours (h, HAG) or days (d, DAG) after grafting. A range such as 6-240 is not a sample time.</p></section>"
         )
     elif not rows:
-        body = (
-            '<section class="panel"><p class="note">No orthogroup has two species with at least '
-            f"{min_shared} hours that both studies measured, in the same control class and sampled side.</p></section>"
-        )
+        body = _single_species_body(series, citations, min_shared)
+        footer = "Counts are not pooled across studies. Single-species panels plot mean log2(CPM + 1) across replicates."
     else:
         table_rows = []
         for item in rows:
@@ -542,7 +725,7 @@ def render(series: list[dict], rows: list[dict], plan: list[dict], max_gap: floa
         lede,
         "timecourse",
         body,
-        "Counts are not pooled across studies. The correlation is the similarity of the two shapes, not a shared fold change.",
+        footer,
     )
 
 

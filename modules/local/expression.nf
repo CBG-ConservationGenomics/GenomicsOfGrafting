@@ -19,6 +19,7 @@ process PREPARE_EXPRESSION_TARGETS {
     """
     set -euo pipefail
     # The GFF3 names the gene of each NCBI protein, the same gene featureCounts counts.
+    # Also includes orthogroup members from selected_orthogroups.tsv for species without a seed gene in that family.
     python3 ${py} \\
         --crosswalk ${crosswalk} \\
         --families ${families} \\
@@ -202,9 +203,9 @@ process RESOLVE_EXPRESSION_RUNS {
 
 process DOWNLOAD_EXPRESSION_READS {
     tag "${study_id} ${run_accession}"
-    label 'process_medium'
-    // ENA often stalls when several multi-GB transfers share one node.
-    maxForks 2
+    // Curl only needs a light slot; process_medium's 8 CPUs / 32 GB capped how many could run.
+    label 'process_low'
+    maxForks 8
     publishDir "${params.outdir}/14_expression/reads", mode: 'copy', pattern: "*/*"
 
     input:
@@ -660,6 +661,7 @@ process WRITE_EXPRESSION_HEATMAP {
         : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
+    # Uses the colorblind-safe viridis palette with luminance-checked text contrast and a scale bar.
     python3 ${py} \\
         --counts ${counts} \\
         --samples ${samples} \\
@@ -702,6 +704,7 @@ process WRITE_EXPRESSION_TIMECOURSE {
         : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
+    # Plot single-species log2(CPM + 1) profiles when no cross-species pair meets min-shared.
     python3 ${py} \\
         --counts ${counts} \\
         --samples ${samples} \\

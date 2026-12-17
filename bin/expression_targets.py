@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 
-from expression_common import TARGET_FIELDS, read_tsv, write_tsv
+from expression_common import TARGET_FIELDS, locus_key, read_tsv, write_tsv
 from gff_genes import gene_maps
 
 
@@ -48,6 +48,19 @@ def gff_locus(species_id: str, protein_id: str, locus: str, maps: dict[str, dict
     return ""
 
 
+def _parse_member(member: str) -> tuple[str, str, str] | None:
+    """Parse canonical `species_id|Genus_species|protein_id` from selected_orthogroups.tsv."""
+    parts = member.split("|", 2)
+    if len(parts) != 3:
+        return None
+    species_id = parts[0].strip()
+    binomial = parts[1].replace("_", " ").strip()
+    protein_id = parts[2].strip()
+    if not species_id or not protein_id:
+        return None
+    return species_id, binomial, protein_id
+
+
 def build_targets(
     crosswalk: list[dict],
     families: list[dict],
@@ -56,6 +69,8 @@ def build_targets(
     maps = maps or {}
     targets = []
     seen = set()
+    seen_og_species: set[tuple[str, str]] = set()
+    seen_sequences: set[str] = set()
     for row in crosswalk:
         if (row.get("match_method") or "") == "unmatched":
             continue
@@ -71,9 +86,14 @@ def build_targets(
         if key in seen:
             continue
         seen.add(key)
+        og = orthogroup_for(gene, sequence_id, families)
+        if og and species_id:
+            seen_og_species.add((og, species_id))
+        if sequence_id:
+            seen_sequences.add(sequence_id)
         targets.append(
             {
-                "Orthogroup": orthogroup_for(gene, sequence_id, families),
+                "Orthogroup": og,
                 "gene": gene,
                 "species_id": species_id,
                 "binomial": (row.get("query_taxon") or "").strip(),
@@ -82,6 +102,46 @@ def build_targets(
                 "sequence_id": sequence_id,
             }
         )
+    # Include orthologs from selected_orthogroups.tsv for species that have no
+    # characterized seed gene in the crosswalk for that orthogroup (e.g. tomato
+    # orthologs when genes_of_interest.txt lists only Arabidopsis seeds).
+    for row in families:
+        og = (row.get("Orthogroup") or "").strip()
+        members_raw = (row.get("members") or "").strip()
+        if not og or not members_raw:
+            continue
+        gene = (row.get("reference_gene") or "").strip()
+        if not gene:
+            names = [part.strip() for part in (row.get("genes_of_interest") or "").split(";") if part.strip()]
+            gene = names[0] if names else og
+        for raw_member in members_raw.split(","):
+            member = raw_member.strip()
+            if not member or member in seen_sequences:
+                continue
+            parsed = _parse_member(member)
+            if parsed is None:
+                continue
+            species_id, binomial, protein_id = parsed
+            if (og, species_id) in seen_og_species:
+                continue
+            fallback = locus_key(protein_id) or protein_id
+            locus = gff_locus(species_id, protein_id, fallback, maps) or fallback
+            key = (species_id, locus or member, og)
+            if key in seen:
+                continue
+            seen.add(key)
+            seen_sequences.add(member)
+            targets.append(
+                {
+                    "Orthogroup": og,
+                    "gene": gene,
+                    "species_id": species_id,
+                    "binomial": binomial,
+                    "locus_id": locus,
+                    "protein_id": protein_id,
+                    "sequence_id": member,
+                }
+            )
     return targets
 
 

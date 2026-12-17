@@ -13,19 +13,55 @@ import math
 from pathlib import Path
 
 from expression_common import locus_key, read_tsv
-from write_summary_pages import esc, mix, page, refresh_report_nav, style_for
+from write_summary_pages import esc, mix, page, refresh_report_nav
 
 
-_EXTRA = """
+# 11-stop viridis (0.0..1.0): perceptually uniform and colorblind-safe for
+# sequential log2(CPM + 1) expression values.
+VIRIDIS: tuple[tuple[int, int, int], ...] = (
+    (68, 1, 84),
+    (72, 36, 117),
+    (65, 68, 135),
+    (53, 95, 141),
+    (42, 120, 142),
+    (33, 145, 140),
+    (34, 168, 132),
+    (68, 191, 112),
+    (122, 209, 81),
+    (189, 223, 38),
+    (253, 231, 37),
+)
+_VIRIDIS_CSS = ", ".join(f"rgb({r},{g},{b})" for r, g, b in VIRIDIS)
+
+
+_EXTRA = f"""
 <style>
-  table.expr th.sample { font-size: 0.72rem; min-width: 4.4rem; }
-  table.expr th.sample small, table.expr th.gene small {
+  table.expr th.sample {{ font-size: 0.72rem; min-width: 4.4rem; }}
+  table.expr th.sample small, table.expr th.gene small {{
     display: block; font-weight: 400; color: var(--muted);
     text-transform: none; letter-spacing: 0; font-size: 0.68rem;
-  }
-  table.expr th.gene { text-align: left; white-space: nowrap; }
-  table.expr td { text-align: center; font-variant-numeric: tabular-nums; min-width: 3.2rem; }
-  table.expr td.missing { background: #f4ecdc; color: #b7ad9f; }
+  }}
+  table.expr th.gene {{ text-align: left; white-space: nowrap; }}
+  table.expr td {{ text-align: center; font-variant-numeric: tabular-nums; min-width: 3.2rem; }}
+  table.expr td.missing {{ background: #ece8e1; color: #7e776c; }}
+  .heat-legend {{
+    display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem 0.75rem;
+    margin: 0.5rem 0 0.75rem; font-size: 0.78rem; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }}
+  .heat-bar {{
+    width: 11rem; height: 0.7rem; border-radius: 3px;
+    background: linear-gradient(to right, {_VIRIDIS_CSS});
+    border: 1px solid rgba(0, 0, 0, 0.12);
+  }}
+  .heat-missing {{
+    display: inline-flex; align-items: center; gap: 0.35rem; margin-left: 0.5rem;
+  }}
+  .heat-swatch {{
+    display: inline-block; width: 0.95rem; height: 0.95rem; line-height: 0.95rem;
+    text-align: center; border-radius: 2px; background: #ece8e1; color: #7e776c;
+    border: 1px solid rgba(0, 0, 0, 0.1);
+  }}
 </style>
 """
 
@@ -125,6 +161,42 @@ def experiments(
     return panels
 
 
+def heat_color(fraction: float) -> tuple[int, int, int]:
+    """Interpolate a value in [0, 1] along the viridis palette."""
+    t = max(0.0, min(1.0, fraction))
+    scaled = t * (len(VIRIDIS) - 1)
+    index = int(math.floor(scaled))
+    if index >= len(VIRIDIS) - 1:
+        return VIRIDIS[-1]
+    return mix(VIRIDIS[index], VIRIDIS[index + 1], scaled - index)
+
+
+def _luminance(rgb: tuple[int, int, int]) -> float:
+    def channel(value: int) -> float:
+        s = value / 255.0
+        return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2])
+
+
+def _contrast(l1: float, l2: float) -> float:
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+_DARK_INK = "#111111"
+_LIGHT_INK = "#ffffff"
+_DARK_LUM = _luminance((17, 17, 17))
+_LIGHT_LUM = _luminance((255, 255, 255))
+
+
+def heat_style(rgb: tuple[int, int, int]) -> str:
+    """Background and ink color choosing the higher WCAG contrast against rgb."""
+    lum = _luminance(rgb)
+    ink = _DARK_INK if _contrast(lum, _DARK_LUM) >= _contrast(lum, _LIGHT_LUM) else _LIGHT_INK
+    return f"background:rgb({rgb[0]},{rgb[1]},{rgb[2]});color:{ink}"
+
+
 def _cell(count: float | None, library: float, low: float, high: float) -> str:
     if count is None or library <= 0:
         return '<td class="missing" title="Not in this count matrix">·</td>'
@@ -133,9 +205,9 @@ def _cell(count: float | None, library: float, low: float, high: float) -> str:
         return '<td class="missing" title="Not in this count matrix">·</td>'
     span = high - low
     fraction = 0.5 if span <= 0 else (value - low) / span
-    color = mix((244, 236, 220), (27, 67, 50), fraction)
+    color = heat_color(fraction)
     title = f"log2(CPM+1) {value:.2f}; count {count:.1f}"
-    return f'<td class="heat" style="{style_for(color, fraction)}" title="{esc(title)}">{value:.1f}</td>'
+    return f'<td class="heat" style="{heat_style(color)}" title="{esc(title)}">{value:.1f}</td>'
 
 
 def heatmap_html(panel: dict, counts: dict[str, dict[str, float]]) -> str:
@@ -180,9 +252,18 @@ def heatmap_html(panel: dict, counts: dict[str, dict[str, float]]) -> str:
     sample_word = "sample" if len(panel["samples"]) == 1 else "samples"
     note = " · ".join(bits)
     note += f" · {len(panel['samples'])} {sample_word} · {len(panel['genes'])} {gene_word} of interest"
-    note += ". Color is log2(CPM + 1), scaled within this experiment. A dot is a locus that was not in the count matrix."
+    note += ". Color is log2(CPM + 1) on a colorblind-safe viridis scale, scaled within this experiment. A dot is a locus that was not in the count matrix."
+    legend = (
+        '<div class="heat-legend" aria-label="Expression color scale">'
+        f"<span>{low:.1f}</span>"
+        '<span class="heat-bar" role="img" aria-label="Viridis scale from low purple to high yellow"></span>'
+        f"<span>{high:.1f} log2(CPM + 1)</span>"
+        '<span class="heat-missing"><span class="heat-swatch" aria-hidden="true">·</span>not in count matrix</span>'
+        "</div>"
+    )
     table = (
-        '<div class="scroller"><table class="expr">'
+        legend
+        + '<div class="scroller"><table class="expr">'
         f"<thead><tr><th>Gene</th>{''.join(headers)}</tr></thead>"
         f"<tbody>{''.join(body)}</tbody></table></div>"
     )

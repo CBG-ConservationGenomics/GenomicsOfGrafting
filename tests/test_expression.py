@@ -114,6 +114,46 @@ class TargetTest(unittest.TestCase):
         self.assertEqual(targets[0]["locus_id"], "Solyc04g078650")
         self.assertEqual(targets[0]["species_id"], "Sly")
 
+    def test_orthologs_from_selected_families_are_included_for_other_species(self) -> None:
+        crosswalk = [
+            {
+                "query_gene": "WOX4",
+                "query_taxon": "Arabidopsis thaliana",
+                "species_id": "Ath",
+                "match_method": "locus",
+                "original_id": "AT1G46480.1",
+                "gene_key": "AT1G46480",
+                "new_id": "Ath|Arabidopsis_thaliana|AT1G46480.1",
+            }
+        ]
+        families = [
+            {
+                "Orthogroup": "OG0001842",
+                "genes_of_interest": "WOX4",
+                "reference_gene": "WOX4",
+                "reference_member": "Ath|Arabidopsis_thaliana|AT1G46480.1",
+                "matched_members": "Ath|Arabidopsis_thaliana|AT1G46480.1",
+                "members": (
+                    "Ath|Arabidopsis_thaliana|AT1G46480.1,"
+                    "Ath|Arabidopsis_thaliana|AT9G99999.1,"
+                    "Sly|Solanum_lycopersicum|XP_004236000.1,"
+                    "Sly|Solanum_lycopersicum|XP_004236001.1"
+                ),
+            }
+        ]
+        maps = {"Sly": {"XP_004236000.1": "LOC101263421"}}
+        targets = expression_targets.build_targets(crosswalk, families, maps)
+        by_seq = {row["sequence_id"]: row for row in targets}
+        self.assertEqual(set(by_seq), {
+            "Ath|Arabidopsis_thaliana|AT1G46480.1",
+            "Sly|Solanum_lycopersicum|XP_004236000.1",
+            "Sly|Solanum_lycopersicum|XP_004236001.1",
+        })
+        self.assertEqual(by_seq["Sly|Solanum_lycopersicum|XP_004236000.1"]["locus_id"], "LOC101263421")
+        self.assertEqual(by_seq["Sly|Solanum_lycopersicum|XP_004236000.1"]["gene"], "WOX4")
+        self.assertEqual(by_seq["Sly|Solanum_lycopersicum|XP_004236000.1"]["binomial"], "Solanum lycopersicum")
+        self.assertEqual(by_seq["Sly|Solanum_lycopersicum|XP_004236001.1"]["locus_id"], "XP_004236001")
+
 
 class DifferentialExpressionTest(unittest.TestCase):
     def test_grafted_samples_separate_from_intact(self) -> None:
@@ -723,6 +763,19 @@ class HeatmapTest(unittest.TestCase):
         self.assertIn('href="expression.html" aria-current="page"', html)
         self.assertIn('href="expression_qc.html"', html)
         self.assertIn('href="network.html"', html)
+        self.assertIn('class="heat-bar"', html)
+        # Low uses dark viridis purple with light ink; high uses bright viridis yellow with dark ink.
+        self.assertIn("background:rgb(68,1,84);color:#ffffff", melnyk)
+        self.assertIn("background:rgb(253,231,37);color:#111111", melnyk)
+
+    def test_viridis_scale_and_contrast_across_endpoints_and_midpoint(self) -> None:
+        self.assertEqual(expression_heatmap.heat_color(0.0), (68, 1, 84))
+        self.assertEqual(expression_heatmap.heat_color(0.5), (33, 145, 140))
+        self.assertEqual(expression_heatmap.heat_color(1.0), (253, 231, 37))
+        self.assertEqual(expression_heatmap.heat_color(-0.5), (68, 1, 84))
+        self.assertEqual(expression_heatmap.heat_color(1.5), (253, 231, 37))
+        self.assertIn("color:#ffffff", expression_heatmap.heat_style((68, 1, 84)))
+        self.assertIn("color:#111111", expression_heatmap.heat_style((253, 231, 37)))
 
 
 class ReadQcPageTest(unittest.TestCase):
@@ -1225,6 +1278,42 @@ class TimeCourseTest(unittest.TestCase):
         self.assertLess(html.index(">Time courses</a>"), html.index(">Spearman</a>"))
         empty = expression_timecourse.render([], [], [], 48, 3)
         self.assertIn("time_value and time_unit", empty)
+
+    def test_single_species_profiles_render_without_a_second_species(self) -> None:
+        ath = ("Arabidopsis thaliana", "Arabidopsis thaliana")
+        sheet = [
+            {"sample": "i0", "study_id": "melnyk2018", "species_id": "Ath", "control_class": "intact",
+             "sampled_side": "both", "time_value": "0", "time_unit": "HAG", "scion": ath[0], "rootstock": ath[1]},
+            {"sample": "g6t", "study_id": "melnyk2018", "species_id": "Ath", "control_class": "homograft",
+             "sampled_side": "scion", "time_value": "6", "time_unit": "HAG", "scion": ath[0], "rootstock": ath[1]},
+            {"sample": "g24t", "study_id": "melnyk2018", "species_id": "Ath", "control_class": "homograft",
+             "sampled_side": "scion", "time_value": "24", "time_unit": "HAG", "scion": ath[0], "rootstock": ath[1]},
+            {"sample": "g24b", "study_id": "melnyk2018", "species_id": "Ath", "control_class": "homograft",
+             "sampled_side": "rootstock", "time_value": "24", "time_unit": "HAG", "scion": ath[0], "rootstock": ath[1]},
+            {"sample": "g72b", "study_id": "melnyk2018", "species_id": "Ath", "control_class": "homograft",
+             "sampled_side": "rootstock", "time_value": "72", "time_unit": "HAG", "scion": ath[0], "rootstock": ath[1]},
+            {"sample": "z24", "study_id": "zhang2022", "species_id": "Ath", "control_class": "homograft",
+             "sampled_side": "both", "time_value": "24", "time_unit": "HAG", "scion": ath[0], "rootstock": ath[1]},
+        ]
+        samples = [row["sample"] for row in sheet]
+        counts = {
+            "AT1G46480": {"i0": 50.0, "g6t": 150.0, "g24t": 600.0, "g24b": 100.0, "g72b": 250.0, "z24": 80.0},
+            "LIB": {name: 1_000_000.0 for name in samples},
+        }
+        targets = [{"Orthogroup": "OG0001842", "gene": "WOX4", "species_id": "Ath", "locus_id": "AT1G46480"}]
+        series = expression_timecourse.profiles_from(counts, samples, sheet, targets)
+        rows = expression_timecourse.comparisons_from(series, 48, 3)
+        self.assertEqual(rows, [])
+        html = expression_timecourse.render(series, rows, [{"study_id": "melnyk2018", "citation": "Melnyk et al. 2018"}], 48, 3)
+        self.assertIn("Single-species profiles", html)
+        self.assertIn("Showing single-species mean log2(CPM + 1) profiles below", html)
+        self.assertIn("OG0001842 · WOX4", html)
+        self.assertIn("homograft · scion", html)
+        self.assertIn("homograft · rootstock", html)
+        self.assertIn('stroke-dasharray="5,3"', html)
+        self.assertIn("<svg ", html)
+        # zhang2022 only has 1 measured hour, so it is omitted from the time-course panels.
+        self.assertNotIn("zhang2022", html)
 
 
 if __name__ == "__main__":
