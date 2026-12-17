@@ -249,8 +249,16 @@ SHELL = """<!DOCTYPE html>
     background: var(--card); border: 1px solid var(--line); border-radius: 999px;
     padding: 0.4rem 0.85rem;
     box-shadow: 0 6px 18px rgba(28, 25, 21, 0.08);
-    font-size: 0.92rem;
+    font-size: 0.92rem; cursor: pointer;
+    transition: border-color 0.12s, background 0.12s;
   }}
+  .domain-toggle.is-on {{
+    border-color: var(--green); background: #edf4ef;
+  }}
+  .domain-toggle .track-num {{
+    color: var(--muted); font-size: 0.82rem; font-variant-numeric: tabular-nums;
+  }}
+  [hidden] {{ display: none !important; }}
   body.hide-interpro .kind-interpro,
   body.hide-signal .kind-signal,
   body.hide-transmembrane .kind-transmembrane,
@@ -295,6 +303,7 @@ def nav(active: str) -> str:
         ("timecourse", "timecourse.html", "Time courses"),
         ("network", "network.html", "Spearman"),
         ("wgcna", "wgcna.html", "WGCNA"),
+        ("wgcna_compare", "wgcna_compare.html", "WGCNA compare"),
     ]
     parts = []
     for key, href, label in items:
@@ -311,6 +320,7 @@ _REPORT_NAV = (
     ("timecourse.html", "Time courses"),
     ("network.html", "Spearman"),
     ("wgcna.html", "WGCNA"),
+    ("wgcna_compare.html", "WGCNA compare"),
 )
 
 
@@ -739,6 +749,8 @@ def render_codons(
     table_rows = []
     blocks = []
     present: set[str] = set()
+    kind_counts: dict[str, int] = {}
+    codon_shown = 0
     for row in report:
         og = row.get("Orthogroup") or ""
         status = row.get("status") or ""
@@ -775,6 +787,9 @@ def render_codons(
                 note += " The candidate gene is highlighted and listed first."
             found = kinds_on(records, lookup)
             present |= found
+            codon_shown += 1
+            for kind in found:
+                kind_counts[kind] = kind_counts.get(kind, 0) + 1
             if found:
                 note += feature_sentence(found) + " The bars use the protein coordinates."
             attr = feature_attr(found)
@@ -816,7 +831,7 @@ def render_codons(
         </table>
       </div>
     </section>'''
-    toggle = domain_toggle(present)
+    toggle = domain_toggle(present, kind_counts, codon_shown)
     return page(
         "Codon alignments",
         "Codon alignments",
@@ -1333,68 +1348,142 @@ def domain_legend(records: list[tuple[str, str]], domains_for_name) -> str:
 
 _TRACK_SCRIPT = """<script>
 (function () {
-  function selected(boxes) {
-    return boxes.filter(function (box) { return box.checked; }).map(function (box) {
-      return box.getAttribute("data-track");
-    });
+  var wrap = document.querySelector(".track-toggles");
+  if (!wrap) return;
+  var boxes = Array.prototype.slice.call(wrap.querySelectorAll('input[data-track]'));
+  var note = document.getElementById("track-count");
+  var initialTotal = note ? parseInt(note.getAttribute("data-total") || "0", 10) : 0;
+  var cached = null;
+  var domReady = document.readyState !== "loading";
+  var touched = false;
+
+  function selected() {
+    var out = [];
+    for (var i = 0; i < boxes.length; i += 1) {
+      if (boxes[i].checked) out.push(boxes[i].getAttribute("data-track"));
+    }
+    return out;
   }
+
+  function items() {
+    if (domReady && cached) return cached;
+    var found = [];
+    var rows = document.querySelectorAll("tbody tr[data-features]");
+    var blocks = document.querySelectorAll("section.aln-block, section.aln-missing");
+    var i, el, raw;
+    for (i = 0; i < rows.length; i += 1) {
+      el = rows[i];
+      raw = (el.getAttribute("data-features") || "").trim();
+      found.push({ el: el, has: raw ? raw.split(/\\s+/) : [], isBlock: false });
+    }
+    for (i = 0; i < blocks.length; i += 1) {
+      el = blocks[i];
+      raw = (el.getAttribute("data-features") || "").trim();
+      found.push({ el: el, has: raw ? raw.split(/\\s+/) : [], isBlock: el.classList.contains("aln-block") });
+    }
+    if (domReady) cached = found;
+    return found;
+  }
+
   function apply() {
-    var boxes = Array.prototype.slice.call(document.querySelectorAll("[data-track]"));
-    var want = selected(boxes);
+    var want = selected();
     var filtering = want.length > 0;
-    boxes.forEach(function (box) {
+    for (var i = 0; i < boxes.length; i += 1) {
+      var box = boxes[i];
       var kind = box.getAttribute("data-track");
       document.body.classList.toggle("hide-" + kind, filtering && want.indexOf(kind) === -1);
-      try { localStorage.setItem("graft-select-" + kind, box.checked ? "1" : "0"); } catch (err) {}
-    });
+      if (box.parentElement) box.parentElement.classList.toggle("is-on", box.checked);
+      if (touched || domReady) {
+        try { localStorage.setItem("graft-select-" + kind, box.checked ? "1" : "0"); } catch (err) {}
+      }
+    }
+    var list = items();
     var shown = 0;
     var total = 0;
-    Array.prototype.forEach.call(document.querySelectorAll("[data-features]"), function (section) {
-      var has = (section.getAttribute("data-features") || "").split(/\\s+/).filter(Boolean);
-      var keep = !filtering || want.every(function (kind) { return has.indexOf(kind) !== -1; });
-      section.hidden = !keep;
-      if (section.classList.contains("aln-block")) {
+    for (var j = 0; j < list.length; j += 1) {
+      var item = list[j];
+      var keep = true;
+      if (filtering) {
+        for (var k = 0; k < want.length; k += 1) {
+          if (item.has.indexOf(want[k]) === -1) { keep = false; break; }
+        }
+      }
+      item.el.hidden = !keep;
+      item.el.style.display = keep ? "" : "none";
+      if (item.isBlock) {
         total += 1;
         if (keep) shown += 1;
       }
-    });
-    var note = document.getElementById("track-count");
-    if (note) {
+    }
+    if (!note) return;
+    if (!domReady) {
       note.textContent = filtering
-        ? shown + " of " + total + " alignments have the selected features."
-        : "Check a feature to keep only the alignments that have it.";
+        ? "Loading alignments… will filter to " + want.join(" + ") + " once ready."
+        : "Showing " + (initialTotal || total) + " of " + (initialTotal || total) + " alignments. Check a feature to keep only the alignments that have it.";
+      return;
+    }
+    if (!filtering) {
+      note.textContent = "Showing " + total + " of " + total + " alignments. Check a feature to keep only the alignments that have it.";
+    } else if (shown === total) {
+      note.textContent = shown + " of " + total + " alignments have the selected features (all alignments match).";
+    } else {
+      note.textContent = shown + " of " + total + " alignments have the selected features.";
     }
   }
-  function start() {
-    Array.prototype.forEach.call(document.querySelectorAll("[data-track]"), function (box) {
+
+  // Restore saved state immediately (before large alignment blocks finish parsing).
+  for (var b = 0; b < boxes.length; b += 1) {
+    (function (box) {
       var saved = null;
       try { saved = localStorage.getItem("graft-select-" + box.getAttribute("data-track")); } catch (err) {}
-      box.checked = saved === "1";
-      box.addEventListener("change", apply);
-    });
-    apply();
+      if (saved === "1") box.checked = true;
+      box.addEventListener("change", function () {
+        touched = true;
+        apply();
+      });
+    })(boxes[b]);
   }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
-  else start();
+  apply();
+
+  if (!domReady) {
+    document.addEventListener("DOMContentLoaded", function () {
+      domReady = true;
+      cached = null;
+      apply();
+    });
+  }
 })();
 </script>"""
 
 
-def domain_toggle(kinds: set[str]) -> str:
+def domain_toggle(
+    kinds: set[str],
+    counts: dict[str, int] | None = None,
+    total: int | None = None,
+) -> str:
     """Check a feature to keep alignments that have it and to draw that bar."""
     boxes = []
     for kind, label in TRACKS:
         if kind not in kinds:
             continue
+        suffix = ""
+        if counts is not None and total is not None:
+            suffix = f' <span class="track-num">({counts.get(kind, 0)}/{total})</span>'
         boxes.append(
-            f'<label class="domain-toggle"><input type="checkbox" data-track="{esc(kind)}"> {esc(label)}</label>'
+            f'<label class="domain-toggle"><input type="checkbox" data-track="{esc(kind)}"> {esc(label)}{suffix}</label>'
         )
     if not boxes:
         return ""
+    if total is not None:
+        initial = f"Showing {total} of {total} alignments. Check a feature to keep only the alignments that have it."
+        total_attr = f' data-total="{total}"'
+    else:
+        initial = "Check a feature to keep only the alignments that have it."
+        total_attr = ""
     return (
         '<div class="track-toggles">'
         + "".join(boxes)
-        + '<p class="note" id="track-count"></p>'
+        + f'<p class="note" id="track-count"{total_attr}>{esc(initial)}</p>'
         + _TRACK_SCRIPT
         + "</div>"
     )
@@ -1482,6 +1571,7 @@ def render_proteins(
     n_seq = 0
     missing = 0
     present: set[str] = set()
+    kind_counts: dict[str, int] = {}
     table_rows = []
     blocks = []
     for og in ogs:
@@ -1528,6 +1618,8 @@ def render_proteins(
             note += " The candidate gene is highlighted and listed first."
         found = kinds_on(records, lookup)
         present |= found
+        for kind in found:
+            kind_counts[kind] = kind_counts.get(kind, 0) + 1
         if found:
             note += feature_sentence(found)
         attr = feature_attr(found)
@@ -1567,7 +1659,7 @@ def render_proteins(
         </table>
       </div>
     </section>'''
-    toggle = domain_toggle(present)
+    toggle = domain_toggle(present, kind_counts, shown)
     return page(
         "Protein alignments",
         "Protein alignments",

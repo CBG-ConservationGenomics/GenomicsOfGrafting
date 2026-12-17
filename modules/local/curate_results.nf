@@ -109,7 +109,7 @@ process CURATE_RESULTS {
     fi
 
     # Highlight the candidate gene id on the protein and codon alignments.
-    # A feature switch keeps only the alignments that have that feature.
+    # Feature switches show per-track counts (N/total), attach immediately before large blocks finish parsing, and filter alignments.
     write_summary_pages.py \\
         --provenance ${provenance_files} \\
         --busco ${busco_summary} \\

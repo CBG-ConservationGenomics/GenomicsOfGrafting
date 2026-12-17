@@ -211,6 +211,9 @@ class DomainMappingTest(unittest.TestCase):
         self.assertIn('id="aa-OG_BOTH" data-features="glycan"', html)
         self.assertIn('id="aa-OG_DOMAIN" data-features="interpro"', html)
         self.assertIn('id="aa-OG_NONE" data-features=""', html)
+        self.assertIn('InterPro domains <span class="track-num">(1/3)</span>', html)
+        self.assertIn('N-glycosylation <span class="track-num">(1/3)</span>', html)
+        self.assertIn("Showing 3 of 3 alignments.", html)
         self.assertIn("have the selected features", html)
 
 
