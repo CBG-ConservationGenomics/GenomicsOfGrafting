@@ -188,6 +188,33 @@ The element table counts exact matches on either strand in the set's promoters a
 
 A motif with E-value above 0.05 is labeled "not significant at 0.05" and should be read as a weak signal.
 
+## Promoters and expression together
+
+`14_expression/regulation.html` ("Regulation" in the nav) asks which regulators could drive the incompatible-graft response, and which expression differences between graft partners come from each gene's own promoter. It runs after DESeq2 and WGCNA in the MEME environment (`--run_regulation false` turns it off).
+
+**1. Motifs enriched in responding promoters.** For each DESeq2 contrast in `--regulation_contrasts` (default `incompatible_vs_compatible,heterograft_vs_homograft`, or `all`), the genes up and the genes down (padj < 0.05, |log2FC| ≥ 1, up to 500 each) form two promoter sets. Each set gets a control of unchanged genes (padj > 0.5, |log2FC| < 0.25) matched on mean expression decile. WGCNA modules whose eigengene correlates with `--regulation_traits` (default `incompatible_heterograft`, |r| ≥ 0.5, p < 0.05) are also tested, against the rest of that network. SEA tests every known motif (the four named elements plus `--meme_db`) against the control, and STREME looks for new motifs, which Tomtom names. Each enriched motif (q < 0.05) is drawn as a named logo.
+
+**2. Does the TF family respond?** Every gene gets a transcription-factor family from its GFF3 symbol or description (WRKY, Dof, AP2/ERF, bZIP, bHLH, MYB, NAC, ARF, HSF, and others), and the family is shared with unnamed genes in the same orthogroup. A JASPAR motif named after an Arabidopsis TF (for example `WRKY40`) is also traced to that TF's orthologs in the tested species. For each enriched motif the page reports whether the TF's ortholog is DE in the same contrast and in which direction, how many family members are up or down, and whether a family member sits in the module with kME ≥ 0.7. Rows with support are shaded. A motif whose TF responds in the same direction as its targets is the strongest lead.
+
+**3. cis and trans between graft partners.** This needs a study with at least two heterograft runs whose reads EAGLE-RC split between the partners, plus at least two homografts (or, failing that, intact plants) of each partner. For each 1:1 orthogroup:
+- the log2 ratio of the two orthologs inside the same heterograft estimates the cis part, because both partners share the junction;
+- the log2 ratio between the two homografts is cis + trans;
+- trans is the difference between the two.
+
+Each species is normalized by median-of-ratios size factors over its homograft and assigned-partner columns, and pairs need a mean normalized count ≥ 10. cis is tested with a one-sample t-test across heterograft runs. trans is tested with a Welch t-test using the combined variance. Both use BH correction within the design. Pairs are classed as cis only, trans only, cis + trans (same direction), cis x trans (opposite directions that cancel), conserved, or ambiguous. Scion and rootstock contribute different tissues to a junction sample, so this cis estimate also carries tissue-of-origin effects.
+
+**4. Motif gains and losses.** FIMO (p < 1e-4) scans both promoters of every cis-divergent pair (|cis| ≥ 1, q < 0.05) and of conserved pairs, up to `--regulation_max_pairs` (default 3000). For each motif, the page counts cis-divergent pairs where the motif is present only in the higher-expressed ortholog or only in the lower one (two-sided binomial test, BH). It also asks whether the motif differs between orthologs more often in cis-divergent pairs than in conserved ones (Fisher exact test).
+
+| Output (`14_expression/regulation/`) | Contents |
+| --- | --- |
+| `regulation_sea.tsv` | Every SEA result per promoter set |
+| `regulation_tf_support.tsv` | Each enriched motif with its family, TF ortholog DE, family members up/down, and module membership |
+| `regulation_cistrans.tsv` | cis, trans, and homograft log2 ratios with p, q, and class per 1:1 ortholog pair |
+| `regulation_turnover.tsv` | Per motif: gains in the higher vs lower ortholog among cis-divergent pairs, and the cis-vs-conserved comparison |
+| `reg_sets.tsv`, `families.tsv`, `sea/`, `streme/` | The promoter sets, gene families, and raw MEME-suite output |
+
+A gene with several kinds of evidence at once is the best candidate cause of incompatibility: cis-divergent, carrying a motif enriched among incompatibility-induced genes, and with that motif's TF responding. All of these are associations to test with reporter assays, DAP-seq, or promoter swaps.
+
 ## Summary
 
 `14_expression/expression_summary.tsv` has one row per characterized gene. It records how many catalog studies are ready for that species, the contrast with the smallest adjusted p-value, the Spearman neighborhood, and the promoter motifs. Columns stay empty when that analysis was not given an input.

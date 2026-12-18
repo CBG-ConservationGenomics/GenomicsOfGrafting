@@ -44,6 +44,12 @@ params.wgcna_compare_max_panels     = 6
 params.wgcna_preservation_permutations = 50
 params.run_meme                     = true
 params.deseq_min_count              = 10
+params.run_regulation               = true
+params.regulation_contrasts         = 'incompatible_vs_compatible,heterograft_vs_homograft'
+params.regulation_traits            = 'incompatible_heterograft'
+params.regulation_module_scope      = 'candidates'
+params.regulation_max_modules       = 30
+params.regulation_max_pairs         = 3000
 params.meme_nmotifs                 = 3
 params.meme_minw                    = 6
 params.meme_maxw                    = 15
@@ -86,6 +92,7 @@ include { WGCNA_EXPRESSION          } from '../modules/local/expression'
 include { WGCNA_COMPARE             } from '../modules/local/expression'
 include { MEME_PROMOTERS            } from '../modules/local/expression'
 include { WRITE_DE_HEATMAP          } from '../modules/local/expression'
+include { PROMOTER_REGULATION       } from '../modules/local/expression'
 include { WRITE_CANDIDATE_PAGE      } from '../modules/local/write_candidate_page'
 
 workflow {
@@ -302,6 +309,9 @@ workflow {
             error "Set --samples to the sample sheet for ${params.counts}"
         }
         DIFFERENTIAL_EXPRESSION(file(params.counts), file(params.samples), ch_targets)
+        ch_de_all = DIFFERENTIAL_EXPRESSION.out.all
+        ch_reg_counts = Channel.value(file(params.counts))
+        ch_reg_samples = Channel.value(file(params.samples))
         EXPRESSION_NETWORK(file(params.counts), file(params.samples), ch_targets)
         WRITE_EXPRESSION_HEATMAP(file(params.counts), file(params.samples), ch_targets, ch_plan, ch_heat_manifest, catalog)
         WRITE_EXPRESSION_TIMECOURSE(file(params.counts), file(params.samples), ch_targets, ch_plan)
@@ -311,6 +321,7 @@ workflow {
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
         WGCNA_EXPRESSION(file(params.counts), file(params.samples), ch_targets, ch_plan, gffFiles ? gffFiles.values().toList() : [empty])
         ch_wgcna_modules = WGCNA_EXPRESSION.out.modules
+        ch_wgcna_traits = WGCNA_EXPRESSION.out.traits
         WGCNA_COMPARE(
             WGCNA_EXPRESSION.out.modules, WGCNA_EXPRESSION.out.groups, WGCNA_EXPRESSION.out.power,
             WGCNA_EXPRESSION.out.traits, WGCNA_EXPRESSION.out.matrices,
@@ -320,6 +331,9 @@ workflow {
         log.info "WGCNA runs one study at a time when that study has at least ${params.wgcna_min_samples} samples. A smaller study is skipped."
     } else if (quantCounts) {
         DIFFERENTIAL_EXPRESSION(quantCounts, quantSamples, ch_targets)
+        ch_de_all = DIFFERENTIAL_EXPRESSION.out.all
+        ch_reg_counts = quantCounts
+        ch_reg_samples = quantSamples
         EXPRESSION_NETWORK(quantCounts, quantSamples, ch_targets)
         WRITE_EXPRESSION_HEATMAP(quantCounts, quantSamples, ch_targets, ch_plan, ch_heat_manifest, catalog)
         WRITE_EXPRESSION_TIMECOURSE(quantCounts, quantSamples, ch_targets, ch_plan)
@@ -329,6 +343,7 @@ workflow {
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
         WGCNA_EXPRESSION(quantCounts, quantSamples, ch_targets, ch_plan, gffFiles ? gffFiles.values().toList() : [empty])
         ch_wgcna_modules = WGCNA_EXPRESSION.out.modules
+        ch_wgcna_traits = WGCNA_EXPRESSION.out.traits
         WGCNA_COMPARE(
             WGCNA_EXPRESSION.out.modules, WGCNA_EXPRESSION.out.groups, WGCNA_EXPRESSION.out.power,
             WGCNA_EXPRESSION.out.traits, WGCNA_EXPRESSION.out.matrices,
@@ -341,6 +356,7 @@ workflow {
         ch_de = Channel.value(empty)
         ch_modules = Channel.value(empty)
         ch_wgcna_modules = Channel.value(empty)
+        ch_de_all = null
         log.info "No --counts file. Study plan only; differential expression and the network wait for a count matrix."
         log.info "WGCNA waits for a count matrix."
     }
@@ -369,23 +385,30 @@ workflow {
     if (promoterGenomes) {
         SCAN_PROMOTERS(ch_targets, promoterGenomes, promoterGffs)
         ch_promoters = SCAN_PROMOTERS.out.motifs
-        if (params.run_meme) {
-            def memeDb = [empty]
-            if (params.meme_db) {
-                def dbPath = file(params.meme_db.toString())
-                def dbFiles = dbPath.isDirectory()
-                    ? dbPath.listFiles().findAll { it.isFile() && it.name =~ /\.(meme|txt)$/ }.sort { it.name }
-                    : (dbPath.exists() ? [dbPath] : [])
-                dbFiles = dbFiles.findAll { f -> f.withReader { r -> r.readLines().any { it.startsWith('MOTIF') } } }
-                if (dbFiles) {
-                    memeDb = dbFiles
-                    log.info "Tomtom names MEME motifs from ${dbFiles.size()} motif file(s) in ${params.meme_db}"
-                } else {
-                    log.warn "No MEME-format motifs found at ${params.meme_db}; promoter motifs are shown without database names."
-                }
+        def memeDb = [empty]
+        if (params.meme_db) {
+            def dbPath = file(params.meme_db.toString())
+            def dbFiles = dbPath.isDirectory()
+                ? dbPath.listFiles().findAll { it.isFile() && it.name =~ /\.(meme|txt)$/ }.sort { it.name }
+                : (dbPath.exists() ? [dbPath] : [])
+            dbFiles = dbFiles.findAll { f -> f.withReader { r -> r.readLines().any { it.startsWith('MOTIF') } } }
+            if (dbFiles) {
+                memeDb = dbFiles
+                log.info "Tomtom names MEME motifs from ${dbFiles.size()} motif file(s) in ${params.meme_db}"
+            } else {
+                log.warn "No MEME-format motifs found at ${params.meme_db}; promoter motifs are shown without database names."
             }
+        }
+        if (params.run_meme) {
             MEME_PROMOTERS(ch_targets, promoterGenomes, promoterGffs, ch_wgcna_modules, ch_plan, ch_promoters, memeDb)
             log.info "MEME runs on the characterized-gene promoters and on WGCNA modules that hold a characterized gene."
+        }
+        if (params.run_regulation && ch_de_all != null) {
+            PROMOTER_REGULATION(
+                ch_de_all, ch_wgcna_modules, ch_wgcna_traits, ch_reg_counts, ch_reg_samples, ch_targets,
+                promoterGenomes, promoterGffs, orthoTables ?: [empty], memeDb
+            )
+            log.info "Regulation page: motif enrichment for ${params.regulation_contrasts} and modules tied to ${params.regulation_traits}, plus the cis/trans split from heterograft partners."
         }
         log.info "Promoter motifs use ${promoterGenomes.size()} chromosome FASTA file(s) from the same assemblies as the GFF."
     } else {

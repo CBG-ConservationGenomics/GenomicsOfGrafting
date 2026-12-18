@@ -499,6 +499,7 @@ _PAGE = r"""<!DOCTYPE html>
       <a href="wgcna_compare.html">WGCNA compare</a>
       <a href="de_heatmap.html">DE heatmap</a>
       <a href="promoter_motifs.html">Promoter motifs</a>
+      <a href="regulation.html">Regulation</a>
     </nav>
   </div>
 </header>

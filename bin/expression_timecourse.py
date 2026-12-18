@@ -195,16 +195,28 @@ def profiles_from(
         points = []
         for hour in sorted(hours):
             values = hours[hour]
+            n = len(values)
+            mean = sum(values) / n
+            if n >= 2:
+                sd = math.sqrt(sum((value - mean) ** 2 for value in values) / (n - 1))
+                se = sd / math.sqrt(n)
+            else:
+                se = 0.0
             points.append(
                 {
                     "hour": hour,
-                    "mean": sum(values) / len(values),
-                    "n": len(values),
+                    "mean": mean,
+                    "se": se,
+                    "n": n,
                 }
             )
-        scaled = _zscores([point["mean"] for point in points])
+        means = [point["mean"] for point in points]
+        series_mean = sum(means) / len(means)
+        spread = math.sqrt(sum((value - series_mean) ** 2 for value in means) / len(means))
+        scaled = _zscores(means)
         for point, score in zip(points, scaled):
             point["z"] = score
+            point["z_se"] = point["se"] / spread if spread > 0 else 0.0
         built.append(
             {
                 "orthogroup": orthogroup,
@@ -354,6 +366,22 @@ def comparison_rows(rows: list[dict]) -> list[dict]:
     return written
 
 
+def gene_label(gene: str, locus: str) -> str:
+    """Display label for a gene using its own locus ID instead of another species' seed ID."""
+    gene = (gene or "").strip()
+    locus = (locus or "").strip()
+    if not locus:
+        return gene
+    if not gene:
+        return locus
+    stem = locus.split(".")[0].lower()
+    if stem and stem in gene.lower():
+        return gene
+    if "(" in gene and ")" in gene:
+        return locus
+    return f"{gene} ({locus})"
+
+
 def graft_label(series: dict) -> str:
     """Species in the graft: scion and rootstock when the sheet names them."""
     scions = series.get("scions") or []
@@ -382,24 +410,40 @@ def _chart(item: dict, max_gap: float) -> str:
         (first, first_z, second_hours, "#1b4332"),
         (second, second_z, first_hours, "#8a3e2b"),
     ):
-        dots = [{"hour": hour, "z": score, "filled": False} for hour, score in measured]
+        dots = [
+            {
+                "hour": point["hour"],
+                "z": point["z"],
+                "z_se": point.get("z_se", 0.0),
+                "mean": point.get("mean"),
+                "se": point.get("se", 0.0),
+                "n": point.get("n", 0),
+                "filled": False,
+            }
+            for point in series["points"]
+        ]
         for hour in sorted(other_hours - {dot["hour"] for dot in dots}):
             score = interpolated_z(measured, hour, max_gap)
             if score is None:
                 continue
-            dots.append({"hour": hour, "z": score, "filled": True})
+            dots.append({"hour": hour, "z": score, "z_se": 0.0, "filled": True})
         dots.sort(key=lambda dot: dot["hour"])
         plotted.append(
             {
                 "color": color,
                 "label": graft_label(series),
-                "gene": series["gene"] or series["locus"],
+                "gene": gene_label(series["gene"], series["locus"]),
                 "measured": measured,
                 "dots": dots,
             }
         )
     hours = [dot["hour"] for series in plotted for dot in series["dots"]]
-    scores = [dot["z"] for series in plotted for dot in series["dots"]]
+    scores = []
+    for series in plotted:
+        for dot in series["dots"]:
+            err = dot["z_se"] if not dot["filled"] else 0.0
+            scores.append(dot["z"] - err)
+            scores.append(dot["z"] + err)
     if not hours:
         return ""
     low_h, high_h = min(hours), max(hours)
@@ -431,13 +475,37 @@ def _chart(item: dict, max_gap: float) -> str:
                 f'stroke="{series["color"]}" stroke-width="2"/>'
             )
         for dot in series["dots"]:
+            x = x_of(dot["hour"])
+            y = y_of(dot["z"])
             if dot["filled"]:
+                tip = f"{series['label']} · {format_hour(dot['hour'])} h · interpolated"
                 parts.append(
-                    f'<circle cx="{x_of(dot["hour"]):.1f}" cy="{y_of(dot["z"]):.1f}" r="4.5" fill="#fffdf8" stroke="{series["color"]}" stroke-width="2"/>'
+                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4.5" fill="#fffdf8" stroke="{series["color"]}" stroke-width="2">'
+                    f"<title>{esc(tip)}</title></circle>"
                 )
             else:
+                if dot["z_se"] > 0:
+                    y_hi = y_of(dot["z"] + dot["z_se"])
+                    y_lo = y_of(dot["z"] - dot["z_se"])
+                    parts.append(
+                        f'<line x1="{x:.1f}" y1="{y_hi:.1f}" x2="{x:.1f}" y2="{y_lo:.1f}" '
+                        f'stroke="{series["color"]}" stroke-width="1.4" stroke-opacity="0.75"/>'
+                        f'<line x1="{x - 3:.1f}" y1="{y_hi:.1f}" x2="{x + 3:.1f}" y2="{y_hi:.1f}" '
+                        f'stroke="{series["color"]}" stroke-width="1.4" stroke-opacity="0.75"/>'
+                        f'<line x1="{x - 3:.1f}" y1="{y_lo:.1f}" x2="{x + 3:.1f}" y2="{y_lo:.1f}" '
+                        f'stroke="{series["color"]}" stroke-width="1.4" stroke-opacity="0.75"/>'
+                    )
+                if dot["n"] >= 2 and dot["mean"] is not None:
+                    tip = (
+                        f"{series['label']} · {format_hour(dot['hour'])} h · "
+                        f"z {dot['z']:.2f} ± {dot['z_se']:.2f} · "
+                        f"log2(CPM+1) {dot['mean']:.2f} ± {dot['se']:.2f} (n={dot['n']})"
+                    )
+                else:
+                    tip = f"{series['label']} · {format_hour(dot['hour'])} h · z {dot['z']:.2f} (n={dot['n']})"
                 parts.append(
-                    f'<circle cx="{x_of(dot["hour"]):.1f}" cy="{y_of(dot["z"]):.1f}" r="4.5" fill="{series["color"]}"/>'
+                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4.5" fill="{series["color"]}">'
+                    f"<title>{esc(tip)}</title></circle>"
                 )
     for hour in sorted({dot["hour"] for series in plotted for dot in series["dots"]}):
         parts.append(
@@ -464,8 +532,8 @@ def _panel(item: dict, citations: dict[str, str], max_gap: float) -> str:
     filled_text = ", ".join(format_hour(hour) for hour in filled) if filled else "none"
     left = graft_label(item["first"])
     right = graft_label(item["second"])
-    gene_left = item["gene_a"] or item["locus_a"]
-    gene_right = item["gene_b"] or item["locus_b"]
+    gene_left = gene_label(item["gene_a"], item["locus_a"])
+    gene_right = gene_label(item["gene_b"], item["locus_b"])
     genes = gene_left if gene_left == gene_right else f"{gene_left} and {gene_right}"
     where = " · ".join(bit for bit in (item["control"], item["side"]) if bit)
     title = genes
@@ -535,7 +603,12 @@ def _series_label(item: dict) -> str:
 def _single_chart(items: list[dict]) -> str:
     """Plot mean log2(CPM + 1) across measured hours for one gene in one study."""
     hours = sorted({point["hour"] for item in items for point in item["points"]})
-    values = [point["mean"] for item in items for point in item["points"]]
+    values = []
+    for item in items:
+        for point in item["points"]:
+            se = point.get("se", 0.0)
+            values.append(max(0.0, point["mean"] - se))
+            values.append(point["mean"] + se)
     if not hours:
         return ""
     low_h, high_h = hours[0], hours[-1]
@@ -592,9 +665,26 @@ def _single_chart(items: list[dict]) -> str:
                 f'stroke="{color}" stroke-width="2"{dash}/>'
             )
         for pt in pts:
-            tip = f"{label} · {format_hour(pt['hour'])} h · log2(CPM+1) {pt['mean']:.2f} (n={pt['n']})"
+            x = x_of(pt["hour"])
+            y = y_of(pt["mean"])
+            se = pt.get("se", 0.0)
+            if se > 0:
+                y_hi = y_of(pt["mean"] + se)
+                y_lo = y_of(max(0.0, pt["mean"] - se))
+                parts.append(
+                    f'<line x1="{x:.1f}" y1="{y_hi:.1f}" x2="{x:.1f}" y2="{y_lo:.1f}" '
+                    f'stroke="{color}" stroke-width="1.3" stroke-opacity="0.75"/>'
+                    f'<line x1="{x - 3:.1f}" y1="{y_hi:.1f}" x2="{x + 3:.1f}" y2="{y_hi:.1f}" '
+                    f'stroke="{color}" stroke-width="1.3" stroke-opacity="0.75"/>'
+                    f'<line x1="{x - 3:.1f}" y1="{y_lo:.1f}" x2="{x + 3:.1f}" y2="{y_lo:.1f}" '
+                    f'stroke="{color}" stroke-width="1.3" stroke-opacity="0.75"/>'
+                )
+            if pt["n"] >= 2:
+                tip = f"{label} · {format_hour(pt['hour'])} h · log2(CPM+1) {pt['mean']:.2f} ± {se:.2f} (n={pt['n']})"
+            else:
+                tip = f"{label} · {format_hour(pt['hour'])} h · log2(CPM+1) {pt['mean']:.2f} (n={pt['n']})"
             parts.append(
-                f'<circle cx="{x_of(pt["hour"]):.1f}" cy="{y_of(pt["mean"]):.1f}" r="4" fill="{color}">'
+                f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{color}">'
                 f"<title>{esc(tip)}</title></circle>"
             )
         legend.append(f'<span><i style="background:{color}"></i>{esc(label)}</span>')
@@ -685,7 +775,7 @@ def render(series: list[dict], rows: list[dict], plan: list[dict], max_gap: floa
         f"An open circle is a straight line between neighboring samples at most {gap} hours apart. "
         "It is not in the correlation. A longer gap is left open, and no value is added outside the measured span."
     )
-    footer = "Counts are not pooled across studies. The correlation is the similarity of the two shapes, not a shared fold change."
+    footer = "Counts are not pooled across studies. The correlation is the similarity of the two shapes, not a shared fold change. Error bars show ± SE across replicates (scaled by series SD on the z-score axis)."
     if not series:
         body = (
             '<section class="panel"><p class="note">No sample has both time_value and time_unit. '
@@ -693,20 +783,21 @@ def render(series: list[dict], rows: list[dict], plan: list[dict], max_gap: floa
         )
     elif not rows:
         body = _single_species_body(series, citations, min_shared)
-        footer = "Counts are not pooled across studies. Single-species panels plot mean log2(CPM + 1) across replicates."
+        footer = "Counts are not pooled across studies. Single-species panels plot mean ± SE log2(CPM + 1) across replicates."
     else:
         table_rows = []
         for item in rows:
             table_rows.append(
                 "<tr>"
                 f"<td>{esc(item['orthogroup'])}</td>"
-                f"<td>{esc(item['gene_a'] or item['locus_a'])}</td>"
+                f"<td>{esc(gene_label(item['gene_a'], item['locus_a']))}</td>"
                 f"<td>{esc(graft_label(item['first']))}</td>"
                 f"<td>{esc(citations.get(item['study_a'], item['study_a']))}</td>"
-                f"<td>{esc(item['gene_b'] or item['locus_b'])}</td>"
+                f"<td>{esc(gene_label(item['gene_b'], item['locus_b']))}</td>"
                 f"<td>{esc(graft_label(item['second']))}</td>"
                 f"<td>{esc(citations.get(item['study_b'], item['study_b']))}</td>"
                 f"<td>{esc(item['control'])}</td>"
+                f"<td>{esc(item.get('side') or 'all')}</td>"
                 f"<td>{item['spearman']:.2f}</td>"
                 f"<td>{esc(', '.join(format_hour(hour) for hour in item['shared']))}</td>"
                 "</tr>"
@@ -715,7 +806,7 @@ def render(series: list[dict], rows: list[dict], plan: list[dict], max_gap: floa
             '<section class="panel"><h2>Shared hours</h2>'
             '<div class="scroller"><table><thead><tr>'
             "<th>Orthogroup</th><th>Gene</th><th>Graft</th><th>Study</th>"
-            "<th>Gene</th><th>Graft</th><th>Study</th><th>Class</th><th>Spearman</th><th>Hours</th>"
+            "<th>Gene</th><th>Graft</th><th>Study</th><th>Class</th><th>Side</th><th>Spearman</th><th>Hours</th>"
             f"</tr></thead><tbody>{''.join(table_rows)}</tbody></table></div></section>"
         )
         body = table + "".join(_panel(item, citations, max_gap) for item in rows)

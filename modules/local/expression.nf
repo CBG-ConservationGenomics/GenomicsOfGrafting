@@ -288,6 +288,108 @@ process MEME_PROMOTERS {
     """
 }
 
+process PROMOTER_REGULATION {
+    label 'process_high'
+    conda "${workflow.projectDir}/../conf/meme.yml"
+    publishDir "${params.outdir}/14_expression/regulation", mode: 'copy', pattern: "{regulation_*.tsv,reg_sets.tsv,families.tsv,sea/**,streme/**}"
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "regulation.html"
+
+    input:
+    path de_all, stageAs: 'in/de_results_all.tsv'
+    path modules, stageAs: 'in/wgcna_modules.tsv'
+    path traits, stageAs: 'in/wgcna_traits.tsv'
+    path counts, stageAs: 'in/counts.tsv'
+    path samples, stageAs: 'in/samples.tsv'
+    path targets, stageAs: 'in/targets.tsv'
+    path genomes, stageAs: 'genome/*'
+    path gffs, stageAs: 'gff/*'
+    path orthogroups, stageAs: 'orthogroups/*'
+    path motif_db, stageAs: 'db/*'
+
+    output:
+    path "regulation.html", emit: html
+    path "regulation_*.tsv", emit: tables
+    path "reg_sets.tsv", optional: true
+    path "families.tsv", optional: true
+    path "sea/**", optional: true
+    path "streme/**", optional: true
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_regulation.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_regulation.py")
+    }
+    def outdirText = params.outdir.toString()
+    def reportDir = outdirText.startsWith("/")
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
+    """
+    set -euo pipefail
+    # SEA + STREME on candidate-containing and trait-correlated WGCNA modules plus DE sets, TF-family support,
+    # cross-species FIMO motif conservation per candidate orthogroup, and cis/trans split from EAGLE-RC.
+    python3 ${py} prepare \\
+        --de-all in/de_results_all.tsv \\
+        --modules in/wgcna_modules.tsv \\
+        --traits in/wgcna_traits.tsv \\
+        --counts in/counts.tsv \\
+        --samples in/samples.tsv \\
+        --targets in/targets.tsv \\
+        --genome genome/* \\
+        --gff gff/* \\
+        --orthogroups orthogroups/* \\
+        --contrasts '${params.regulation_contrasts}' \\
+        --trait-classes '${params.regulation_traits}' \\
+        --module-scope '${params.regulation_module_scope}' \\
+        --max-modules ${params.regulation_max_modules} \\
+        --upstream ${params.expression_upstream} \\
+        --max-pairs ${params.regulation_max_pairs} \\
+        --out-dir .
+
+    dbs=()
+    for f in db/*; do
+        if [[ -s "\$f" ]] && grep -q '^MOTIF' "\$f"; then dbs+=("\$f"); fi
+    done
+    meme2meme known_elements.meme \${dbs[@]+"\${dbs[@]}"} > motifs.meme
+
+    run_set() {
+        set_id="\$1"; fasta="\$2"; control="\$3"
+        sea --p "\$fasta" --n "\$control" --m motifs.meme --text > "sea/\$set_id.tsv" 2> "sea/\$set_id.log" || true
+        streme --p "\$fasta" --n "\$control" --dna --nmotifs 5 --minw 6 --maxw 15 \\
+            --oc "streme/\$set_id" > /dev/null 2>&1 || true
+        if [[ -s "streme/\$set_id/streme.txt" ]]; then
+            tomtom -no-ssc -oc "tomtom_streme/\$set_id" -min-overlap 5 -dist pearson -evalue -thresh 10 \\
+                "streme/\$set_id/streme.txt" motifs.meme > /dev/null 2>&1 || true
+        fi
+    }
+    export -f run_set
+    mkdir -p sea streme tomtom_streme
+    if [[ -s reg_sets.tsv ]]; then
+        tail -n +2 reg_sets.tsv | awk -F'\\t' '{print \$1"\\t"\$11"\\t"\$12}' \\
+            | xargs -P ${task.cpus} -L 1 bash -c 'run_set "\$0" "\$1" "\$2"'
+    fi
+    if [[ -s cistrans_promoters.fa ]]; then
+        fimo --thresh 1e-4 --text --skip-matched-sequence motifs.meme cistrans_promoters.fa > fimo.tsv 2> fimo.log || true
+    fi
+    if [[ -s candidate_promoters.fa ]]; then
+        fimo --thresh 1e-4 --text --skip-matched-sequence motifs.meme candidate_promoters.fa > fimo_candidates.tsv 2> fimo_candidates.log || true
+    fi
+
+    python3 ${py} render \\
+        --dir . \\
+        --de-all in/de_results_all.tsv \\
+        --modules in/wgcna_modules.tsv \\
+        --traits in/wgcna_traits.tsv \\
+        --motifs motifs.meme \\
+        --report-dir ${reportDir}
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        meme: \$(meme -version 2>&1 | head -n1)
+    END_VERSIONS
+    """
+}
+
 process RESOLVE_EXPRESSION_RUNS {
     label 'process_low'
     publishDir "${params.outdir}/14_expression", mode: 'copy'
@@ -912,7 +1014,7 @@ process WRITE_EXPRESSION_TIMECOURSE {
         : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
-    # Plot single-species log2(CPM + 1) profiles when no cross-species pair meets min-shared.
+    # Plot ± SE replicate error bars, own-locus gene labels, and Side column in Shared hours.
     python3 ${py} \\
         --counts ${counts} \\
         --samples ${samples} \\
@@ -957,7 +1059,7 @@ process WRITE_EXPRESSION_NETWORK {
         : "${workflow.launchDir}/${outdirText}/15_curated"
     """
     set -euo pipefail
-    # Interactive Cytoscape.js view (CoSE/concentric/circle/grid/breadthfirst) with PNG/GraphML export and SVG fallback.
+    # Interactive Cytoscape.js view (CoSE/concentric/circle/grid/breadthfirst) with PNG/GraphML export and SVG fallback (fix shadowed cy in drawGraph).
     python3 ${py} \\
         --edges ${edges} \\
         --modules ${modules} \\

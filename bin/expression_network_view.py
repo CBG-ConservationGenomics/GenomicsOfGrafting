@@ -381,13 +381,13 @@ _SCRIPT = r"""
     svg.hidden = false;
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     const cx = 500;
-    const cy = 350;
+    const centerY = 350;
     const showLabels = edges.length <= 24;
     if (genes.length === 1) {
-      const center = { x: cx, y: cy };
+      const center = { x: cx, y: centerY };
       const spots = {};
       edges.forEach(function (edge, index) {
-        spots[edge.link.id] = ring(edges.length, index, 250, cx, cy);
+        spots[edge.link.id] = ring(edges.length, index, 250, cx, centerY);
       });
       edges.forEach(function (edge) { addEdge(edge, center, spots[edge.link.id]); });
       addNode(genes[0], center, true, null);
@@ -404,7 +404,7 @@ _SCRIPT = r"""
     }
     const memberAt = {};
     genes.forEach(function (gene, index) {
-      memberAt[gene.id] = ring(genes.length, index, 110, cx, cy);
+      memberAt[gene.id] = ring(genes.length, index, 110, cx, centerY);
     });
     const neighborIds = [];
     edges.forEach(function (edge) {
@@ -412,7 +412,7 @@ _SCRIPT = r"""
     });
     const neighborAt = {};
     neighborIds.forEach(function (id, index) {
-      neighborAt[id] = ring(neighborIds.length, index, 268, cx, cy);
+      neighborAt[id] = ring(neighborIds.length, index, 268, cx, centerY);
     });
     edges.forEach(function (edge) {
       const from = memberAt[edge.gene.id];
