@@ -85,6 +85,7 @@ include { WRITE_EXPRESSION_NETWORK  } from '../modules/local/expression'
 include { WGCNA_EXPRESSION          } from '../modules/local/expression'
 include { WGCNA_COMPARE             } from '../modules/local/expression'
 include { MEME_PROMOTERS            } from '../modules/local/expression'
+include { WRITE_DE_HEATMAP          } from '../modules/local/expression'
 include { WRITE_CANDIDATE_PAGE      } from '../modules/local/write_candidate_page'
 
 workflow {
@@ -305,6 +306,7 @@ workflow {
         WRITE_EXPRESSION_HEATMAP(file(params.counts), file(params.samples), ch_targets, ch_plan, ch_heat_manifest, catalog)
         WRITE_EXPRESSION_TIMECOURSE(file(params.counts), file(params.samples), ch_targets, ch_plan)
         ch_de = DIFFERENTIAL_EXPRESSION.out.results
+        WRITE_DE_HEATMAP(ch_de, ch_targets)
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
         WGCNA_EXPRESSION(file(params.counts), file(params.samples), ch_targets, ch_plan, gffFiles ? gffFiles.values().toList() : [empty])
@@ -322,6 +324,7 @@ workflow {
         WRITE_EXPRESSION_HEATMAP(quantCounts, quantSamples, ch_targets, ch_plan, ch_heat_manifest, catalog)
         WRITE_EXPRESSION_TIMECOURSE(quantCounts, quantSamples, ch_targets, ch_plan)
         ch_de = DIFFERENTIAL_EXPRESSION.out.results
+        WRITE_DE_HEATMAP(ch_de, ch_targets)
         ch_modules = EXPRESSION_NETWORK.out.modules
         WRITE_EXPRESSION_NETWORK(EXPRESSION_NETWORK.out.edges, ch_modules, ch_targets, ch_plan)
         WGCNA_EXPRESSION(quantCounts, quantSamples, ch_targets, ch_plan, gffFiles ? gffFiles.values().toList() : [empty])

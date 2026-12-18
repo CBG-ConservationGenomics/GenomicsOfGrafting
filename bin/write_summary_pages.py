@@ -304,6 +304,7 @@ def nav(active: str) -> str:
         ("network", "network.html", "Spearman"),
         ("wgcna", "wgcna.html", "WGCNA"),
         ("wgcna_compare", "wgcna_compare.html", "WGCNA compare"),
+        ("de_heatmap", "de_heatmap.html", "DE heatmap"),
         ("promoters", "promoter_motifs.html", "Promoter motifs"),
     ]
     parts = []
@@ -322,6 +323,7 @@ _REPORT_NAV = (
     ("network.html", "Spearman"),
     ("wgcna.html", "WGCNA"),
     ("wgcna_compare.html", "WGCNA compare"),
+    ("de_heatmap.html", "DE heatmap"),
     ("promoter_motifs.html", "Promoter motifs"),
 )
 

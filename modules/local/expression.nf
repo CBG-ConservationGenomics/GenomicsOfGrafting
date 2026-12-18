@@ -801,6 +801,43 @@ process COLLECT_GENE_COUNTS {
     """
 }
 
+process WRITE_DE_HEATMAP {
+    label 'process_low'
+    publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "de_heatmap.html"
+
+    input:
+    path de, stageAs: 'in/de_results.tsv'
+    path targets, stageAs: 'in/targets.tsv'
+
+    output:
+    path "de_heatmap.html", emit: html
+    path "versions.yml", emit: versions
+
+    script:
+    def py = file("${workflow.projectDir}/bin/expression_de_heatmap.py")
+    if (!py.exists()) {
+        py = file("${workflow.projectDir}/../bin/expression_de_heatmap.py")
+    }
+    def outdirText = params.outdir.toString()
+    def reportDir = outdirText.startsWith("/")
+        ? "${outdirText}/15_curated"
+        : "${workflow.launchDir}/${outdirText}/15_curated"
+    """
+    set -euo pipefail
+    # DESeq2 log2 fold change per characterized gene and contrast, with padj under each value.
+    python3 ${py} \\
+        --de in/de_results.tsv \\
+        --targets in/targets.tsv \\
+        --out de_heatmap.html \\
+        --report-dir ${reportDir}
+
+    cat <<-END_VERSIONS > versions.yml
+    "${task.process}":
+        python: \$(python3 --version | sed 's/Python //')
+    END_VERSIONS
+    """
+}
+
 process WRITE_EXPRESSION_HEATMAP {
     label 'process_low'
     publishDir "${params.outdir}/14_expression", mode: 'copy', pattern: "expression.html"

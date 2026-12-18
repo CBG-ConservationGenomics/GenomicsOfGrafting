@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 import expression_align  # noqa: E402
 import expression_common as common  # noqa: E402
 import expression_de  # noqa: E402
+import expression_de_heatmap  # noqa: E402
 import expression_fastq  # noqa: E402
 import expression_heatmap  # noqa: E402
 import expression_qc_page  # noqa: E402
@@ -204,6 +205,38 @@ class DifferentialExpressionTest(unittest.TestCase):
         difference, pvalue = common.welch([1, 2, 3], [1, 2, 3])
         self.assertEqual(difference, 0)
         self.assertGreater(pvalue, 0.99)
+
+
+class DeHeatmapTest(unittest.TestCase):
+    def test_cells_show_fold_change_padj_and_filtering(self) -> None:
+        targets = [
+            {"Orthogroup": "OG1", "gene": "WOX4", "species_id": "Ath", "locus_id": "AT1G46480"},
+            {"Orthogroup": "OG2", "gene": "DOF5.6", "species_id": "Ath", "locus_id": "AT5G62940"},
+            {"Orthogroup": "OG2", "gene": "HCA2", "species_id": "Ath", "locus_id": "AT5G62940"},
+            {"Orthogroup": "OG3", "gene": "ANAC071", "species_id": "Ath", "locus_id": "AT4G17980"},
+        ]
+        base = {"study_id": "melnyk2018", "species_id": "Ath", "contrast": "graft_vs_intact",
+                "reference": "intact", "condition": "homograft", "n_reference": "3", "n_condition": "3"}
+        de = [
+            dict(base, gene_id="AT1G46480", locus_id="AT1G46480", log2_fold_change="2.5", pvalue="1e-8", padj="2e-6"),
+            dict(base, gene_id="AT5G62940", locus_id="AT5G62940", log2_fold_change="-0.4", pvalue="0.3", padj=""),
+        ]
+        html = expression_de_heatmap.render(de, targets)
+        self.assertIn('href="de_heatmap.html" aria-current="page"', html)
+        self.assertIn("3 characterized genes × 1 contrasts · 1 cells with padj &lt; 0.05", html)
+        self.assertIn("DOF5.6, HCA2", html)
+        self.assertIn('class="sig"', html)
+        self.assertIn("<b>2.50</b><small>2.0e-06</small>", html)
+        self.assertIn("<small>filtered</small>", html)
+        self.assertEqual(html.count('class="missing"'), 1)  # ANAC071 has no DESeq2 row
+        self.assertIn("homograft<small>vs intact</small>", html)
+        self.assertEqual(expression_de_heatmap.de_color(5, 2), expression_de_heatmap.UP)
+        self.assertEqual(expression_de_heatmap.de_color(-2, 2), expression_de_heatmap.DOWN)
+        self.assertEqual(expression_de_heatmap.de_color(0, 2), expression_de_heatmap.MID)
+
+    def test_empty_results_explain_requirements(self) -> None:
+        html = expression_de_heatmap.render([], [{"species_id": "Ath", "locus_id": "AT1G01010", "gene": "X"}])
+        self.assertIn("No DESeq2 contrast has results", html)
 
 
 class NetworkTest(unittest.TestCase):
