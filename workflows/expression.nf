@@ -43,6 +43,7 @@ params.wgcna_focal_genes            = 'DOF5.6'
 params.wgcna_compare_max_panels     = 6
 params.wgcna_preservation_permutations = 50
 params.run_meme                     = true
+params.deseq_min_count              = 10
 params.meme_nmotifs                 = 3
 params.meme_minw                    = 6
 params.meme_maxw                    = 15

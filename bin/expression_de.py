@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Differential expression for one count matrix and a sample sheet.
+"""Contrast plan and result tables for DESeq2 differential expression.
 
-Counts are normalized by the median-of-ratios size factor. Each condition is
-compared with the reference condition inside a study. The reference is a
+`plan` picks the contrasts inside each study and species. The reference is a
 sample marked reference=yes, otherwise a condition named intact, ungrafted,
-control, or self, otherwise the largest group. The test is a two-sided Welch
-t-test on log2(normalized count + 1), with Benjamini-Hochberg adjustment
-across genes in that contrast.
+control, or self, otherwise the largest group. Named graft contrasts are used
+when those classes were curated. expression_deseq2.R fits one DESeq2 model
+(~ condition) per study and species on every gene, and `collect` maps those
+Wald-test results to the characterized loci. padj is DESeq2's
+Benjamini-Hochberg value over all genes that passed independent filtering.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import argparse
 import math
 from collections import defaultdict
 
-from expression_common import benjamini_hochberg, locus_key, mean, read_tsv, welch, write_tsv
+from expression_common import locus_key, read_tsv, write_tsv
 
 
 DE_FIELDS = (
@@ -33,7 +34,37 @@ DE_FIELDS = (
     "n_reference",
     "n_condition",
     "method",
+    "lfc_se",
+    "stat",
 )
+PLAN_FIELDS = (
+    "study_id",
+    "species_id",
+    "contrast",
+    "reference",
+    "condition",
+    "reference_samples",
+    "condition_samples",
+    "model_samples",
+    "model_conditions",
+)
+RAW_FIELDS = (
+    "gene_id",
+    "study_id",
+    "species_id",
+    "contrast",
+    "reference",
+    "condition",
+    "base_mean",
+    "log2_fold_change",
+    "lfc_se",
+    "stat",
+    "pvalue",
+    "padj",
+    "n_reference",
+    "n_condition",
+)
+METHOD = "DESeq2 Wald test (~ condition)"
 REFERENCE_NAMES = {"intact", "ungrafted", "control", "self", "unwounded"}
 # These pairs are not pooled. A contrast is estimated only when both groups are present.
 STANDARD_CONTRASTS = (
@@ -46,10 +77,16 @@ STANDARD_CONTRASTS = (
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--counts", required=True, help="Genes in rows, samples in columns")
-    parser.add_argument("--samples", required=True)
-    parser.add_argument("--targets", default=None)
-    parser.add_argument("--out", required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
+    plan = sub.add_parser("plan", help="Write the DESeq2 contrast plan")
+    plan.add_argument("--counts", required=True, help="Genes in rows, samples in columns")
+    plan.add_argument("--samples", required=True)
+    plan.add_argument("--out", required=True)
+    collect = sub.add_parser("collect", help="Map DESeq2 results to characterized loci")
+    collect.add_argument("--raw", required=True, help="Table written by expression_deseq2.R")
+    collect.add_argument("--targets", default=None)
+    collect.add_argument("--out", required=True, help="Rows for characterized loci")
+    collect.add_argument("--out-all", required=True, help="Rows for every tested gene")
     return parser.parse_args()
 
 
@@ -158,81 +195,77 @@ def contrast_pairs(members: list[dict]) -> list[tuple[str, str, str]]:
     return pairs
 
 
-def differential_expression(
-    genes: list[str],
-    samples: list[str],
-    matrix: list[list[float]],
-    sheet: list[dict],
-    targets: list[dict] | None = None,
-) -> list[dict]:
-    by_sample = {row.get("sample") or "": row for row in sheet}
-    factors = size_factors(matrix)
-    normalized = []
-    for row in matrix:
-        normalized.append(
-            [
-                (value / factor if factor else value)
-                for value, factor in zip(row, factors)
-            ]
-        )
-    groups: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for index, sample in enumerate(samples):
-        meta = by_sample.get(sample)
-        if meta is None or not (meta.get("condition") or "").strip():
-            continue
-        groups[(meta.get("study_id") or "", meta.get("species_id") or "")].append(index)
-    loci = target_loci(targets or [])
-    results = []
-    for (study_id, species_id), indexes in groups.items():
-        members = [by_sample[samples[index]] for index in indexes]
-        for contrast, reference, condition in contrast_pairs(members):
-            ref_index = [index for index in indexes if (by_sample[samples[index]].get("condition") or "") == reference]
-            cond_index = [index for index in indexes if (by_sample[samples[index]].get("condition") or "") == condition]
-            if len(ref_index) < 2 or len(cond_index) < 2:
+def contrast_plan(samples: list[str], sheet: list[dict]) -> list[dict]:
+    """One row per contrast with at least two samples on each side."""
+    present = set(samples)
+    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for row in sheet:
+        name = row.get("sample") or ""
+        if name in present and (row.get("condition") or "").strip():
+            groups[(row.get("study_id") or "", row.get("species_id") or "")].append(row)
+    plan = []
+    for (study_id, species_id), members in sorted(groups.items()):
+        rows = []
+        for contrast, reference, condition in sorted(contrast_pairs(members)):
+            ref = [m["sample"] for m in members if (m.get("condition") or "") == reference]
+            cond = [m["sample"] for m in members if (m.get("condition") or "") == condition]
+            if len(ref) < 2 or len(cond) < 2:
                 continue
-            pvalues = []
-            pending = []
-            for gene, row in zip(genes, normalized):
-                if loci and locus_key(gene) not in loci:
-                    continue
-                ref_values = [math.log2(row[index] + 1.0) for index in ref_index]
-                cond_values = [math.log2(row[index] + 1.0) for index in cond_index]
-                _difference, pvalue = welch(ref_values, cond_values)
-                ref_mean = mean([row[index] for index in ref_index])
-                cond_mean = mean([row[index] for index in cond_index])
-                log_fold = math.log2(cond_mean + 1.0) - math.log2(ref_mean + 1.0)
-                base = mean([row[index] for index in ref_index + cond_index])
-                pending.append((gene, log_fold, pvalue, base))
-                pvalues.append(pvalue)
-            adjusted = benjamini_hochberg(pvalues)
-            for (gene, log_fold, pvalue, base), padj in zip(pending, adjusted):
-                results.append(
-                    {
-                        "gene_id": gene,
-                        "locus_id": loci.get(locus_key(gene), gene),
-                        "study_id": study_id,
-                        "species_id": species_id,
-                        "contrast": contrast,
-                        "reference": reference,
-                        "condition": condition,
-                        "log2_fold_change": f"{log_fold:.4f}",
-                        "pvalue": f"{pvalue:.6g}",
-                        "padj": f"{padj:.6g}",
-                        "base_mean": f"{base:.4f}",
-                        "n_reference": len(ref_index),
-                        "n_condition": len(cond_index),
-                        "method": "median-of-ratios + Welch t-test",
-                    }
-                )
-    return results
+            rows.append((contrast, reference, condition, ref, cond))
+        if not rows:
+            continue
+        model = [m["sample"] for m in members]
+        conditions = [m.get("condition") or "" for m in members]
+        for contrast, reference, condition, ref, cond in rows:
+            plan.append(
+                {
+                    "study_id": study_id,
+                    "species_id": species_id,
+                    "contrast": contrast,
+                    "reference": reference,
+                    "condition": condition,
+                    "reference_samples": ";".join(ref),
+                    "condition_samples": ";".join(cond),
+                    "model_samples": ";".join(model),
+                    "model_conditions": ";".join(conditions),
+                }
+            )
+    return plan
+
+
+def collect(raw: list[dict], targets: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
+    """All tested genes, and the subset that belongs to a characterized locus."""
+    loci = target_loci(targets or [])
+    every = []
+    chosen = []
+    for row in raw:
+        gene = row.get("gene_id") or ""
+        out = {field: _value(row.get(field)) for field in RAW_FIELDS}
+        out["locus_id"] = loci.get(locus_key(gene), gene)
+        out["method"] = METHOD
+        every.append(out)
+        if not loci or locus_key(gene) in loci:
+            chosen.append(out)
+    return chosen, every
+
+
+def _value(value: str | None) -> str:
+    text = (value or "").strip()
+    return "" if text.upper() in {"NA", "NAN"} else text
 
 
 def main() -> None:
     args = parse_args()
-    genes, samples, matrix = load_counts(args.counts)
-    results = differential_expression(genes, samples, matrix, read_tsv(args.samples), read_tsv(args.targets))
-    write_tsv(args.out, results, DE_FIELDS)
-    print(f"[expression_de] {len(results)} gene-contrast rows -> {args.out}")
+    if args.command == "plan":
+        _genes, samples, _matrix = load_counts(args.counts)
+        plan = contrast_plan(samples, read_tsv(args.samples))
+        write_tsv(args.out, plan, PLAN_FIELDS)
+        print(f"[expression_de] {len(plan)} contrasts -> {args.out}")
+        return
+    chosen, every = collect(read_tsv(args.raw), read_tsv(args.targets) if args.targets else [])
+    write_tsv(args.out, chosen, DE_FIELDS)
+    write_tsv(args.out_all, every, DE_FIELDS)
+    print(f"[expression_de] {len(every)} gene-contrast rows; {len(chosen)} for characterized loci -> {args.out}")
 
 
 if __name__ == "__main__":

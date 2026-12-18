@@ -156,27 +156,49 @@ class TargetTest(unittest.TestCase):
 
 
 class DifferentialExpressionTest(unittest.TestCase):
-    def test_grafted_samples_separate_from_intact(self) -> None:
-        genes = ["AT1G01010", "AT1G01020"]
-        samples = [f"s{i}" for i in range(6)]
-        matrix = [
-            [10, 10, 10, 80, 80, 80],
-            [20, 22, 21, 19, 20, 21],
-        ]
+    def test_plan_keeps_study_model_and_needs_two_per_side(self) -> None:
+        samples = [f"s{i}" for i in range(8)]
         sheet = [
             {"sample": "s0", "condition": "intact", "study_id": "melnyk2018", "species_id": "Ath", "reference": "yes"},
             {"sample": "s1", "condition": "intact", "study_id": "melnyk2018", "species_id": "Ath", "reference": "yes"},
             {"sample": "s2", "condition": "intact", "study_id": "melnyk2018", "species_id": "Ath", "reference": "yes"},
             {"sample": "s3", "condition": "grafted", "study_id": "melnyk2018", "species_id": "Ath", "reference": ""},
             {"sample": "s4", "condition": "grafted", "study_id": "melnyk2018", "species_id": "Ath", "reference": ""},
-            {"sample": "s5", "condition": "grafted", "study_id": "melnyk2018", "species_id": "Ath", "reference": ""},
+            {"sample": "s5", "condition": "cut", "study_id": "melnyk2018", "species_id": "Ath", "reference": ""},
+            {"sample": "s6", "condition": "intact", "study_id": "solo", "species_id": "Sly", "reference": ""},
+            {"sample": "missing", "condition": "grafted", "study_id": "melnyk2018", "species_id": "Ath", "reference": ""},
+        ]
+        plan = expression_de.contrast_plan(samples, sheet)
+        self.assertEqual([row["contrast"] for row in plan], ["grafted_vs_intact"])
+        row = plan[0]
+        self.assertEqual(row["reference_samples"], "s0;s1;s2")
+        self.assertEqual(row["condition_samples"], "s3;s4")
+        # The single "cut" sample still joins the model and its dispersion estimate.
+        self.assertEqual(row["model_samples"], "s0;s1;s2;s3;s4;s5")
+        self.assertEqual(row["model_conditions"].split(";")[-1], "cut")
+
+    def test_collect_maps_deseq_rows_to_characterized_loci(self) -> None:
+        raw = [
+            {"gene_id": "AT1G01010", "study_id": "melnyk2018", "species_id": "Ath", "contrast": "grafted_vs_intact",
+             "reference": "intact", "condition": "grafted", "base_mean": "120", "log2_fold_change": "2.9",
+             "lfc_se": "0.3", "stat": "9.6", "pvalue": "1e-21", "padj": "4e-18", "n_reference": "3", "n_condition": "3"},
+            {"gene_id": "AT1G09999", "study_id": "melnyk2018", "species_id": "Ath", "contrast": "grafted_vs_intact",
+             "reference": "intact", "condition": "grafted", "base_mean": "3", "log2_fold_change": "0.1",
+             "lfc_se": "1.2", "stat": "0.08", "pvalue": "0.9", "padj": "NA", "n_reference": "3", "n_condition": "3"},
         ]
         targets = [{"locus_id": "AT1G01010", "protein_id": "", "sequence_id": ""}]
-        rows = expression_de.differential_expression(genes, samples, matrix, sheet, targets)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["contrast"], "grafted_vs_intact")
-        self.assertGreater(float(rows[0]["log2_fold_change"]), 1)
-        self.assertLess(float(rows[0]["padj"]), 0.05)
+        chosen, every = expression_de.collect(raw, targets)
+        self.assertEqual([row["gene_id"] for row in chosen], ["AT1G01010"])
+        self.assertEqual(len(every), 2)
+        self.assertEqual(every[1]["padj"], "")
+        self.assertEqual(chosen[0]["method"], "DESeq2 Wald test (~ condition)")
+        self.assertEqual(set(chosen[0]), set(expression_de.DE_FIELDS))
+
+    def test_deseq2_script_fits_one_model_per_study(self) -> None:
+        text = (ROOT / "bin" / "expression_deseq2.R").read_text()
+        self.assertIn("DESeqDataSetFromMatrix(m, coldata, design = ~ condition)", text)
+        self.assertIn('results(fit, contrast = c("condition"', text)
+        self.assertIn('fitType = "local"', text)
 
     def test_identical_groups_are_not_called(self) -> None:
         difference, pvalue = common.welch([1, 2, 3], [1, 2, 3])

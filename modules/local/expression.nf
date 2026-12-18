@@ -69,6 +69,7 @@ process PLAN_EXPRESSION_STUDIES {
 
 process DIFFERENTIAL_EXPRESSION {
     label 'process_medium'
+    conda "${workflow.projectDir}/../conf/deseq2.yml"
     publishDir "${params.outdir}/14_expression", mode: 'copy'
 
     input:
@@ -78,6 +79,8 @@ process DIFFERENTIAL_EXPRESSION {
 
     output:
     path "de_results.tsv", emit: results
+    path "de_results_all.tsv", emit: all
+    path "deseq_plan.tsv"
     path "versions.yml", emit: versions
 
     script:
@@ -85,17 +88,33 @@ process DIFFERENTIAL_EXPRESSION {
     if (!py.exists()) {
         py = file("${workflow.projectDir}/../bin/expression_de.py")
     }
+    def rs = file("${workflow.projectDir}/bin/expression_deseq2.R")
+    if (!rs.exists()) {
+        rs = file("${workflow.projectDir}/../bin/expression_deseq2.R")
+    }
     """
     set -euo pipefail
-    python3 ${py} \\
+    # DESeq2 (~ condition per study and species, Wald test on every gene); Python plans contrasts and maps loci.
+    python3 ${py} plan \\
         --counts ${counts} \\
         --samples ${samples} \\
+        --out deseq_plan.tsv
+    Rscript ${rs} \\
+        --counts ${counts} \\
+        --plan deseq_plan.tsv \\
+        --threads ${task.cpus} \\
+        --min-count ${params.deseq_min_count} \\
+        --out deseq_raw.tsv
+    python3 ${py} collect \\
+        --raw deseq_raw.tsv \\
         --targets ${targets} \\
-        --out de_results.tsv
+        --out de_results.tsv \\
+        --out-all de_results_all.tsv
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
         python: \$(python3 --version | sed 's/Python //')
+        DESeq2: \$(Rscript -e 'cat(as.character(packageVersion("DESeq2")))')
     END_VERSIONS
     """
 }

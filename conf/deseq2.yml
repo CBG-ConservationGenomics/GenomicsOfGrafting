@@ -1,0 +1,12 @@
+name: grafting-deseq2
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  # Differential expression for workflows/expression.nf (DIFFERENTIAL_EXPRESSION).
+  # Python plans the contrasts and maps results to the characterized loci.
+  - python=3.11
+  - r-base>=4.3
+  - bioconductor-deseq2>=1.40
+  - bioconductor-biocparallel
