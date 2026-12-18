@@ -198,11 +198,17 @@ def applyLocalGenomes(List species, String yamlPath) {
     return species
 }
 
+def genomeDir() {
+    def raw = params.genome_dir ?: "${params.outdir}/01_raw_proteomes"
+    return raw.toString().replaceFirst(/^~/, System.getProperty('user.home'))
+}
+
 def loadReusePlan(List speciesIds) {
     def script = file("${projectDir}/bin/reuse_decisions.py").toString()
     def cmd = [
         "python3", script, "plan",
         "--outdir", file(params.outdir).toAbsolutePath().toString(),
+        "--genome-dir", file(genomeDir()).toAbsolutePath().toString(),
         "--species", speciesIds.join(","),
         "--genes", file(params.genes_of_interest).toAbsolutePath().toString(),
         "--graft-matrix", file(params.graft_matrix).toAbsolutePath().toString(),
@@ -266,7 +272,7 @@ def existingGenome(Map meta) {
     if (!params.reuse_outputs || !params.reuse_downloads) {
         return null
     }
-    return nonempty("${params.outdir}/01_raw_proteomes/${meta.id}.genome.fna")
+    return nonempty("${genomeDir()}/${meta.id}.genome.fna")
 }
 
 def genomeSource(Map meta) {
@@ -277,7 +283,7 @@ def existingDownload(Map meta) {
     if (!params.reuse_outputs || !params.reuse_downloads) {
         return null
     }
-    def dir = "${params.outdir}/01_raw_proteomes"
+    def dir = genomeDir()
     def proteins = nonempty("${dir}/${meta.id}.proteins.faa")
     def cds = file("${dir}/${meta.id}.cds.fna")
     def gff = file("${dir}/${meta.id}.gff3")
@@ -1362,7 +1368,7 @@ workflow.onComplete {
       Codons  : ${params.outdir}/15_curated/codon_alignments.html
       Proteins: ${params.outdir}/15_curated/protein_alignments.html
       Structures: ${params.outdir}/15_curated/structures.html
-      Sources : ${params.outdir}/01_raw_proteomes/*.provenance.tsv
+      Sources : ${genomeDir()}/*.provenance.tsv
       CDS check: ${params.candidate_cds ? params.outdir + '/06_selected_orthogroups/candidate_cds_check.tsv' : 'not requested'}
     """.stripIndent()
 }

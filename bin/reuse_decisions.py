@@ -203,6 +203,7 @@ def early_reason(
     reuse_cds_qc: bool,
     reuse_busco: bool,
     run_busco: bool,
+    genome_dir: Path | None = None,
 ) -> str:
     if not reuse_outputs:
         return ""
@@ -211,7 +212,8 @@ def early_reason(
     busco_root = outdir / "04_busco"
     busco = busco_root.is_dir() and any(busco_root.glob("*/*.busco_status.txt"))
     orthofinder = bool(complete_result_dirs(outdir))
-    downloads = _any_glob(outdir / "01_raw_proteomes", "*.proteins.faa")
+    raw_dir = genome_dir if genome_dir is not None else (outdir / "01_raw_proteomes")
+    downloads = _any_glob(raw_dir, "*.proteins.faa")
     if not reuse_downloads and (downloads or proteomes or cds or busco or orthofinder):
         return (
             "Downloads are being fetched again, so protein QC, CDS QC, BUSCO, and OrthoFinder will run again, "
@@ -275,6 +277,7 @@ def build_plan(
     reuse_busco: bool,
     run_busco: bool,
     run_patterns: bool,
+    genome_dir: Path | None = None,
 ) -> dict:
     outdir = outdir.resolve()
     isoform_reason = ""
@@ -300,6 +303,7 @@ def build_plan(
         reuse_cds_qc=reuse_cds_qc,
         reuse_busco=reuse_busco,
         run_busco=run_busco,
+        genome_dir=genome_dir,
     )
     if isoform_reason:
         cascade = isoform_reason
@@ -409,6 +413,7 @@ def parse_args() -> argparse.Namespace:
 
     plan = sub.add_parser("plan")
     plan.add_argument("--outdir", required=True, type=Path)
+    plan.add_argument("--genome-dir", default=None, type=Path)
     plan.add_argument("--species", required=True, help="Comma-separated species ids for this run")
     plan.add_argument("--genes", required=True, type=Path)
     plan.add_argument("--graft-matrix", required=True, type=Path)
@@ -446,6 +451,7 @@ def main() -> None:
         reuse_busco=_flag(args.reuse_busco),
         run_busco=_flag(args.run_busco),
         run_patterns=_flag(args.run_patterns),
+        genome_dir=args.genome_dir,
     )
     json.dump(plan, sys.stdout)
     sys.stdout.write("\n")

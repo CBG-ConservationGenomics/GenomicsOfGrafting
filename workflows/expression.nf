@@ -30,6 +30,8 @@ params.species_yaml                 = null
 params.crosswalk                    = null
 params.families                     = null
 params.outdir                       = 'results'
+params.genome_dir                   = null
+params.expression_reads_dir         = null
 params.counts                       = null
 params.samples                      = null
 params.genome                       = null
@@ -125,7 +127,8 @@ workflow {
     def empty = file("${repoRoot}/assets/empty.tsv")
 
     // Per-species files written by main.nf: the chromosome FASTA and the GFF3 that names each gene.
-    def rawDir = file("${outRoot}/01_raw_proteomes")
+    def rawPath = params.genome_dir ?: "${outRoot}/01_raw_proteomes"
+    def rawDir = file(rawPath.toString().replaceFirst(/^~/, System.getProperty('user.home')))
     def genomeFiles = [:]
     def gffFiles = [:]
     if (rawDir.isDirectory()) {
@@ -413,7 +416,7 @@ workflow {
         log.info "Promoter motifs use ${promoterGenomes.size()} chromosome FASTA file(s) from the same assemblies as the GFF."
     } else {
         ch_promoters = Channel.value(empty)
-        log.info "No chromosome FASTA in ${outRoot}/01_raw_proteomes. Promoter motifs wait for that download."
+        log.info "No chromosome FASTA in ${rawDir}. Promoter motifs wait for that download."
     }
 
     SUMMARIZE_EXPRESSION(

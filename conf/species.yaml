@@ -2,9 +2,25 @@
 # Prefer community annotations that preserve familiar locus IDs
 # (e.g. Solyc*, AT*) so genes-of-interest matching is straightforward.
 #
+# Generated from OrthoFinder Run 1 Species.txt (66 species total):
+#   - 64 active entries:
+#       * 2 kept SolGenomics (Sly ITAG4.0, Nbe Niben101)
+#       * 51 NCBI (7 kept + 44 new)
+#       * 8 GWH (direct Protein/CDS/gff/genome URLs)
+#       * 3 GigaDB/Figshare (Jsi, Lst, Phy)
+#   - 2 commented-out entries requiring manual attention:
+#       * Col (Camellia oleifera): GWHBOZK01000000 in sheet is a 48 KB chloroplast genome (GeSeqJob), not nuclear.
+#       * Cmei (Camellia meiocarpa): Figshare file 48978784 is YouCha.annotation.tar.gz (156 MB tarball for 4 haplotypes).
+#
+# Previously included species omitted from Run 1 (their files remain untouched if already in ~/Genome_files/):
+#   Cpe (Cucurbita pepo), Atr (Amaranthus tricolor), Tba (Taxus baccata),
+#   Pja (Phtheirospermum japonicum), Llu (Lupinus luteus).
+#   Note: ID 'Atr' is intentionally not reused so old Amaranthus files cannot collide
+#   with Amborella trichopoda (Amtr) or Asimina triloba (Astri).
+#
 # source:
 #   ncbi  - NCBI Datasets (genome + protein + CDS + GFF3 from one assembly)
-#   url   - direct FASTA URLs (fasta_url, cds_url, optional gff_url and genome_url)
+#   url   - direct FASTA URLs (fasta_url, optional cds_url, gff_url, and genome_url)
 #   local - fasta_path / cds_path / gff_path / genome_path
 #           Prefer conf/local_genomes.yaml for paths on one machine.
 #           Copy conf/local_genomes.example.yaml and leave this file as the
@@ -13,6 +29,7 @@
 # busco_lineage: optional per-species override (default: params.busco_lineage)
 
 species:
+  # Kept from prior run (SolGenomics community annotations; preserve Solyc* and Niben101* IDs)
   - id: Sly
     genus: Solanum
     species: lycopersicum
@@ -22,7 +39,7 @@ species:
     gff_url: "https://solgenomics.net/ftp/tomato_genome/annotation/ITAG4.0_release/ITAG4.0_gene_models.gff"
     genome_url: "https://solgenomics.net/ftp/tomato_genome/assembly/build_4.00/S_lycopersicum_chromosomes.4.00.fa.gz"
     busco_lineage: embryophyta_odb10
-    notes: "Tomato ITAG4.0; Solyc locus IDs. Chromosomes are SL4.0, the assembly named in the GFF."
+    notes: "Tomato ITAG4.0; Solyc locus IDs (kept for expression continuity). Run 1 sheet NCBI alternative: GCF_036512215.1"
 
   - id: Nbe
     genus: Nicotiana
@@ -34,98 +51,16 @@ species:
     gff_url: "https://solgenomics.net/ftp/genomes/Nicotiana_benthamiana/annotation/Niben101/Niben101_annotation.gene_models.gff"
     genome_url: "https://solgenomics.net/ftp/genomes/Nicotiana_benthamiana/assemblies/Niben.genome.v1.0.1.contigs.fasta.gz"
     busco_lineage: embryophyta_odb10
-    notes: "N. benthamiana Niben101. Contig FASTA for the Niben101Ctg sequences in the GFF."
+    notes: "N. benthamiana Niben101 (kept from prior run). Run 1 sheet GWH alternative: GWHBKBG00000000"
 
+  # 1: graft RNA-seq
   - id: Ath
     genus: Arabidopsis
     species: thaliana
     source: ncbi
     accession: GCF_000001735.4
     busco_lineage: embryophyta_odb10
-    notes: "Arabidopsis TAIR10 / RefSeq"
-
-  - id: Cpe
-    genus: Cucurbita
-    species: pepo
-    source: ncbi
-    accession: GCF_002806865.2
-    busco_lineage: embryophyta_odb10
-    notes: "Zucchini RefSeq ASM280686v2, about 29,000 protein-coding genes. GCF_002766695.1 is Escherichia coli."
-
-  # Wider test. Twenty binomials drawn at random from data/grafted_species.txt
-  # (seed 20261120). Hybrids and the four species above were left out. A name
-  # was kept only when NCBI has an assembly for that exact binomial.
-  - id: Zma
-    genus: Zea
-    species: mays
-    source: ncbi
-    accession: GCF_902167145.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. Zm-B73-REFERENCE-NAM-5.0, chromosome"
-
-  - id: Mes
-    genus: Manihot
-    species: esculenta
-    source: ncbi
-    accession: GCF_001659605.2
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. M.esculenta_v8, chromosome"
-
-  - id: Cmo
-    genus: Cucurbita
-    species: moschata
-    source: ncbi
-    accession: GCF_002738365.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. Cmos_1.0, scaffold"
-
-  - id: Atr
-    genus: Amaranthus
-    species: tricolor
-    source: ncbi
-    accession: GCF_026212465.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. ASM2621246v1, chromosome"
-
-  - id: Mdo
-    genus: Malus
-    species: domestica
-    source: ncbi
-    accession: GCF_042453785.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. GDT2T_hap1, complete genome"
-
-  - id: Tba
-    genus: Taxus
-    species: baccata
-    source: ncbi
-    accession: GCF_982231675.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. B236-h1, chromosome"
-
-  - id: Jre
-    genus: Juglans
-    species: regia
-    source: ncbi
-    accession: GCF_001411555.2
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. Walnut 2.0, chromosome"
-
-  - id: Pja
-    genus: Phtheirospermum
-    species: japonicum
-    source: ncbi
-    accession: GCA_014905375.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. Pjver1, scaffold"
-
-  - id: Llu
-    genus: Lupinus
-    species: luteus
-    source: ncbi
-    accession: GCA_964019355.1
-    busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. C195_Genome, scaffold"
+    notes: "kept; Brassicales/Brassicaceae; Public graft RNA-seq; cohorts G01, G02, G09, G10, G42"
 
   - id: Can
     genus: Capsicum
@@ -133,4 +68,533 @@ species:
     source: ncbi
     accession: GCF_002878395.1
     busco_lineage: embryophyta_odb10
-    notes: "Random wider-test pick. UCD10Xv1.1, chromosome"
+    notes: "kept; Solanales/Solanaceae; Public graft RNA-seq; cohorts G05, G06, G07, G08"
+
+  - id: Cil
+    genus: Carya
+    species: illinoinensis
+    source: ncbi
+    accession: GCF_018687715.1
+    busco_lineage: embryophyta_odb10
+    notes: "Fagales/Juglandaceae; Public graft RNA-seq; cohorts G23, G24"
+
+  - id: Cla
+    genus: Citrullus
+    species: lanatus
+    source: url
+    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Citrullus_lanatus_Mimei_GWHHABM00000000.1/GWHHABM00000000.1.Protein.faa.gz"
+    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Citrullus_lanatus_Mimei_GWHHABM00000000.1/GWHHABM00000000.1.CDS.fasta.gz"
+    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Citrullus_lanatus_Mimei_GWHHABM00000000.1/GWHHABM00000000.1.gff.gz"
+    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Citrullus_lanatus_Mimei_GWHHABM00000000.1/GWHHABM00000000.1.genome.fasta.gz"
+    busco_lineage: embryophyta_odb10
+    notes: "GWH GWHHABM00000000.1; Cucurbitales/Cucurbitaceae; Public graft RNA-seq; cohorts G18, G19, G21, G20"
+
+  - id: Cre
+    genus: Citrus
+    species: reticulata
+    source: url
+    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Citrus_reticulata_x_Citrus_sinensis_IRM2.hap1_GWHEUEJ00000000.1/GWHEUEJ00000000.1.Protein.faa.gz"
+    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Citrus_reticulata_x_Citrus_sinensis_IRM2.hap1_GWHEUEJ00000000.1/GWHEUEJ00000000.1.CDS.fasta.gz"
+    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Citrus_reticulata_x_Citrus_sinensis_IRM2.hap1_GWHEUEJ00000000.1/GWHEUEJ00000000.1.gff.gz"
+    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Citrus_reticulata_x_Citrus_sinensis_IRM2.hap1_GWHEUEJ00000000.1/GWHEUEJ00000000.1.genome.fasta.gz"
+    busco_lineage: embryophyta_odb10
+    notes: "GWH GWHEUEJ00000000.1; Sapindales/Rutaceae; Public graft RNA-seq; cohorts G38"
+
+  - id: Csi
+    genus: Citrus
+    species: sinensis
+    source: ncbi
+    accession: GCF_022201045.2
+    busco_lineage: embryophyta_odb10
+    notes: "Sapindales/Rutaceae; Public graft RNA-seq; cohorts G38"
+
+  - id: Cme
+    genus: Cucumis
+    species: melo
+    source: ncbi
+    accession: GCF_025177605.1
+    busco_lineage: embryophyta_odb10
+    notes: "Cucurbitales/Cucurbitaceae; Public graft RNA-seq; cohorts G15, G16, G17"
+
+  - id: Csa
+    genus: Cucumis
+    species: sativus
+    source: ncbi
+    accession: GCF_000004075.3
+    busco_lineage: embryophyta_odb10
+    notes: "Cucurbitales/Cucurbitaceae; Public graft RNA-seq; cohorts G14, G44"
+
+  - id: Cma
+    genus: Cucurbita
+    species: maxima
+    source: ncbi
+    accession: GCF_002738345.1
+    busco_lineage: embryophyta_odb10
+    notes: "Cucurbitales/Cucurbitaceae; Public graft RNA-seq; cohorts G18, G19"
+
+  - id: Cmo
+    genus: Cucurbita
+    species: moschata
+    source: ncbi
+    accession: GCF_002738365.1
+    busco_lineage: embryophyta_odb10
+    notes: "kept; Cucurbitales/Cucurbitaceae; Public graft RNA-seq; cohorts G14, G15, G16, G18, G19, G21"
+
+  - id: Gma
+    genus: Glycine
+    species: max
+    source: ncbi
+    accession: GCF_000004515.6
+    busco_lineage: embryophyta_odb10
+    notes: "Fabales/Fabaceae; Public graft RNA-seq; cohorts G09"
+
+  - id: Ini
+    genus: Ipomoea
+    species: nil
+    source: ncbi
+    accession: GCF_001879475.1
+    busco_lineage: embryophyta_odb10
+    notes: "Solanales/Convolvulaceae; Public graft RNA-seq; cohorts G09"
+
+  - id: Jsi
+    genus: Juglans
+    species: sigillata
+    source: url
+    fasta_url: "https://s3.ap-northeast-1.wasabisys.com/gigadb-datasets/live/pub/10.5524/100001_101000/100693/Jsi.chr.pep.fasta"
+    cds_url: "https://s3.ap-northeast-1.wasabisys.com/gigadb-datasets/live/pub/10.5524/100001_101000/100693/Jsi.chr.cds.fasta"
+    gff_url: "https://s3.ap-northeast-1.wasabisys.com/gigadb-datasets/live/pub/10.5524/100001_101000/100693/Jsi.chr.gene.gff.gff"
+    genome_url: "https://s3.ap-northeast-1.wasabisys.com/gigadb-datasets/live/pub/10.5524/100001_101000/100693/Jsi.chr.genome.fasta"
+    busco_lineage: embryophyta_odb10
+    notes: "GigaDB 10.5524/100693 (Ning et al. 2020); chromosome-level assembly, all 4 files; cohorts G25"
+
+  - id: Nta
+    genus: Nicotiana
+    species: tabacum
+    source: ncbi
+    accession: GCF_000715075.1
+    busco_lineage: embryophyta_odb10
+    notes: "Solanales/Solanaceae; Public graft RNA-seq; cohorts G43"
+
+  - id: Osa
+    genus: Oryza
+    species: sativa
+    source: ncbi
+    accession: GCF_034140825.1
+    busco_lineage: embryophyta_odb10
+    notes: "Poales/Poaceae; Public graft RNA-seq; cohorts G11"
+
+  - id: Pam
+    genus: Persea
+    species: americana
+    source: ncbi
+    accession: GCA_051132755.1
+    busco_lineage: embryophyta_odb10
+    notes: "Laurales/Lauraceae; Public graft RNA-seq; cohorts G36"
+
+  - id: Phy
+    genus: Petunia
+    species: hybrida
+    source: url
+    fasta_url: "https://ndownloader.figshare.com/files/49286575"
+    gff_url: "https://ndownloader.figshare.com/files/59136077"
+    genome_url: "https://ndownloader.figshare.com/files/49285837"
+    busco_lineage: embryophyta_odb10
+    notes: "Figshare 10.6084/m9.figshare.26940946.v8 (protein + GFF3 + genome; no CDS file in record, so empty cds.fna placeholder is used); cohorts G10"
+
+  - id: Pcoc
+    genus: Phaseolus
+    species: coccineus
+    source: ncbi
+    accession: GCA_037954025.1
+    busco_lineage: embryophyta_odb10
+    notes: "Fabales/Fabaceae; Public graft RNA-seq; cohorts G13"
+
+  - id: Pca
+    genus: Populus
+    species: cathayana
+    source: url
+    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Populus_cathayana_Populus_cathayana_GWHEQHV00000000/GWHEQHV00000000.Protein.faa.gz"
+    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Populus_cathayana_Populus_cathayana_GWHEQHV00000000/GWHEQHV00000000.CDS.fasta.gz"
+    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Populus_cathayana_Populus_cathayana_GWHEQHV00000000/GWHEQHV00000000.gff.gz"
+    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Populus_cathayana_Populus_cathayana_GWHEQHV00000000/GWHEQHV00000000.genome.fasta.gz"
+    busco_lineage: embryophyta_odb10
+    notes: "GWH GWHEQHV00000000; Malpighiales/Salicaceae; Public graft RNA-seq; cohorts G33"
+
+  - id: Pmu
+    genus: Prunus
+    species: mume
+    source: ncbi
+    accession: GCF_029339155.1
+    busco_lineage: embryophyta_odb10
+    notes: "Rosales/Rosaceae; Public graft RNA-seq; cohorts G29"
+
+  - id: Ppe
+    genus: Prunus
+    species: persica
+    source: ncbi
+    accession: GCF_000346465.2
+    busco_lineage: embryophyta_odb10
+    notes: "Rosales/Rosaceae; Public graft RNA-seq; cohorts G29"
+
+  - id: Pbr
+    genus: Pyrus
+    species: bretschneideri
+    source: ncbi
+    accession: GCF_019419815.1
+    busco_lineage: embryophyta_odb10
+    notes: "Rosales/Rosaceae; Public graft RNA-seq; cohorts G28"
+
+  - id: Pco
+    genus: Pyrus
+    species: communis
+    source: ncbi
+    accession: GCF_041283825.1
+    busco_lineage: embryophyta_odb10
+    notes: "Rosales/Rosaceae; Public graft RNA-seq; cohorts G28"
+
+  - id: Pus
+    genus: Pyrus
+    species: ussuriensis
+    source: url
+    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Pyrus_ussuriensis_NG_hap1_GWHGEVQ00000000.1/GWHGEVQ00000000.1.Protein.faa.gz"
+    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Pyrus_ussuriensis_NG_hap1_GWHGEVQ00000000.1/GWHGEVQ00000000.1.CDS.fasta.gz"
+    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Pyrus_ussuriensis_NG_hap1_GWHGEVQ00000000.1/GWHGEVQ00000000.1.gff.gz"
+    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Pyrus_ussuriensis_NG_hap1_GWHGEVQ00000000.1/GWHGEVQ00000000.1.genome.fasta.gz"
+    busco_lineage: embryophyta_odb10
+    notes: "GWH GWHGEVQ00000000.1; Rosales/Rosaceae; Public graft RNA-seq; cohorts G28"
+
+  - id: Sre
+    genus: Salix
+    species: rehderiana
+    source: url
+    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Salix_rehderiana_Sre_GWHERDC00000000/GWHERDC00000000.Protein.faa.gz"
+    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Salix_rehderiana_Sre_GWHERDC00000000/GWHERDC00000000.CDS.fasta.gz"
+    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Salix_rehderiana_Sre_GWHERDC00000000/GWHERDC00000000.gff.gz"
+    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Salix_rehderiana_Sre_GWHERDC00000000/GWHERDC00000000.genome.fasta.gz"
+    busco_lineage: embryophyta_odb10
+    notes: "GWH GWHERDC00000000; Malpighiales/Salicaceae; Public graft RNA-seq; cohorts G33"
+
+  - id: Smu
+    genus: Sapindus
+    species: mukorossi
+    source: url
+    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Sapindus_mukorossi_hifiasm_GWHBECP00000000/GWHBECP00000000.Protein.faa.gz"
+    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Sapindus_mukorossi_hifiasm_GWHBECP00000000/GWHBECP00000000.CDS.fasta.gz"
+    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Sapindus_mukorossi_hifiasm_GWHBECP00000000/GWHBECP00000000.gff.gz"
+    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Sapindus_mukorossi_hifiasm_GWHBECP00000000/GWHBECP00000000.genome.fasta.gz"
+    busco_lineage: embryophyta_odb10
+    notes: "GWH GWHBECP00000000; Sapindales/Sapindaceae; Public graft RNA-seq; cohorts G37"
+
+  - id: Vri
+    genus: Vitis
+    species: riparia
+    source: ncbi
+    accession: GCF_004353265.1
+    busco_lineage: embryophyta_odb10
+    notes: "Vitales/Vitaceae; Public graft RNA-seq; cohorts G32, G41"
+
+  - id: Vvi
+    genus: Vitis
+    species: vinifera
+    source: ncbi
+    accession: GCF_030704535.1
+    busco_lineage: embryophyta_odb10
+    notes: "Vitales/Vitaceae; Public graft RNA-seq; cohorts G31, G32, G40, G41"
+
+  - id: Zma
+    genus: Zea
+    species: mays
+    source: ncbi
+    accession: GCF_902167145.1
+    busco_lineage: embryophyta_odb10
+    notes: "kept; Poales/Poaceae; Public graft RNA-seq; cohorts G09"
+
+  # 2: clade representative
+  - id: Amtr
+    genus: Amborella
+    species: trichopoda
+    source: ncbi
+    accession: GCF_054954075.1
+    busco_lineage: embryophyta_odb10
+    notes: "Amborellales/Amborellaceae; Outgroup for rooting (sister to all other flowering plants); not in graft list"
+
+  - id: Gbi
+    genus: Ginkgo
+    species: biloba
+    source: url
+    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Ginkgo_biloba_Gbi_Chr_GWHBAVD00000000/GWHBAVD00000000.Protein.faa.gz"
+    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Ginkgo_biloba_Gbi_Chr_GWHBAVD00000000/GWHBAVD00000000.CDS.fasta.gz"
+    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Ginkgo_biloba_Gbi_Chr_GWHBAVD00000000/GWHBAVD00000000.gff.gz"
+    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Ginkgo_biloba_Gbi_Chr_GWHBAVD00000000/GWHBAVD00000000.genome.fasta.gz"
+    busco_lineage: embryophyta_odb10
+    notes: "GWH GWHBAVD00000000; Ginkgoales/Ginkgoaceae; Ginkgoales; only ginkgophyte"
+
+  - id: Pta
+    genus: Pinus
+    species: tabuliformis
+    source: ncbi
+    accession: GCF_031772625.1
+    busco_lineage: embryophyta_odb10
+    notes: "Pinales/Pinaceae; Pinales (Pinaceae); RefSeq. Alternative: Pinus densiflora (29 pairs, Figshare)"
+
+  - id: Cja
+    genus: Cryptomeria
+    species: japonica
+    source: ncbi
+    accession: GCF_030272615.1
+    busco_lineage: embryophyta_odb10
+    notes: "Cupressales/Cupressaceae; Cupressales; RefSeq"
+
+  - id: Astri
+    genus: Asimina
+    species: triloba
+    source: ncbi
+    accession: GCA_049466995.1
+    busco_lineage: embryophyta_odb10
+    notes: "Magnoliales/Annonaceae; Magnoliids (Magnoliales); core Laurales has only Persea"
+
+  - id: Onu
+    genus: Oreomecon
+    species: nudicaulis
+    source: ncbi
+    accession: GCA_023529015.1
+    busco_lineage: embryophyta_odb10
+    notes: "Ranunculales/Papaveraceae; Ranunculales, early-diverging eudicot; has an incompatible pair"
+
+  - id: Mint
+    genus: Macadamia
+    species: integrifolia
+    source: ncbi
+    accession: GCF_013358625.1
+    busco_lineage: embryophyta_odb10
+    notes: "Proteales/Proteaceae; Proteales, early-diverging eudicot; RefSeq"
+
+  - id: Bvu
+    genus: Beta
+    species: vulgaris
+    source: ncbi
+    accession: GCF_026745355.1
+    busco_lineage: embryophyta_odb10
+    notes: "Caryophyllales/Amaranthaceae; Caryophyllales; RefSeq"
+
+  - id: Lst
+    genus: Liquidambar
+    species: styraciflua
+    source: url
+    fasta_url: "https://ndownloader.figshare.com/files/47174803"
+    cds_url: "https://ndownloader.figshare.com/files/47174848"
+    gff_url: "https://ndownloader.figshare.com/files/47174866"
+    genome_url: "https://ndownloader.figshare.com/files/47174800"
+    busco_lineage: embryophyta_odb10
+    notes: "Figshare 10.6084/m9.figshare.26076514.v1 (Lst.pep/cds/gene.gff/genome.fasta)"
+
+  - id: Egr
+    genus: Eucalyptus
+    species: grandis
+    source: ncbi
+    accession: GCF_016545825.1
+    busco_lineage: embryophyta_odb10
+    notes: "Myrtales/Myrtaceae; Myrtales; RefSeq"
+
+  - id: Pgu
+    genus: Psidium
+    species: guajava
+    source: ncbi
+    accession: GCA_023344035.1
+    busco_lineage: embryophyta_odb10
+    notes: "Myrtales/Myrtaceae; Myrtales; 3 incompatible pairs"
+
+  - id: Tca
+    genus: Theobroma
+    species: cacao
+    source: ncbi
+    accession: GCF_053813885.1
+    busco_lineage: embryophyta_odb10
+    notes: "Malvales/Malvaceae; Malvales; diploid RefSeq (Gossypium hirsutum is allotetraploid)"
+
+  - id: Cpa
+    genus: Carica
+    species: papaya
+    source: ncbi
+    accession: GCF_054855325.1
+    busco_lineage: embryophyta_odb10
+    notes: "Brassicales/Caricaceae; Brassicales outside Brassicaceae; 2 incompatible pairs"
+
+  - id: Min
+    genus: Mangifera
+    species: indica
+    source: ncbi
+    accession: GCF_011075055.1
+    busco_lineage: embryophyta_odb10
+    notes: "Sapindales/Anacardiaceae; Sapindales (Anacardiaceae); 18 pairs, 2 incompatible"
+
+  - id: Asa
+    genus: Acer
+    species: saccharum
+    source: ncbi
+    accession: GCA_030490815.1
+    busco_lineage: embryophyta_odb10
+    notes: "Sapindales/Sapindaceae; Sapindales (Sapindaceae); 8 incompatible pairs"
+
+  - id: Mes
+    genus: Manihot
+    species: esculenta
+    source: ncbi
+    accession: GCF_001659605.2
+    busco_lineage: embryophyta_odb10
+    notes: "kept; Malpighiales/Euphorbiaceae; Malpighiales (Euphorbiaceae); RefSeq"
+
+  - id: Ped
+    genus: Passiflora
+    species: edulis
+    source: url
+    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Passiflora_edulis_BXG_GWHAZTM00000000/GWHAZTM00000000.Protein.faa.gz"
+    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Passiflora_edulis_BXG_GWHAZTM00000000/GWHAZTM00000000.CDS.fasta.gz"
+    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Passiflora_edulis_BXG_GWHAZTM00000000/GWHAZTM00000000.gff.gz"
+    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Passiflora_edulis_BXG_GWHAZTM00000000/GWHAZTM00000000.genome.fasta.gz"
+    busco_lineage: embryophyta_odb10
+    notes: "GWH GWHAZTM00000000; Malpighiales/Passifloraceae; Malpighiales (Passifloraceae); 17 pairs"
+
+  - id: Qro
+    genus: Quercus
+    species: robur
+    source: ncbi
+    accession: GCF_932294415.1
+    busco_lineage: embryophyta_odb10
+    notes: "Fagales/Fagaceae; Fagales (Fagaceae); RefSeq, 2 incompatible pairs"
+
+  - id: Cmol
+    genus: Castanea
+    species: mollissima
+    source: ncbi
+    accession: GCA_053895485.1
+    busco_lineage: embryophyta_odb10
+    notes: "Fagales/Fagaceae; Fagales (Fagaceae); 24 pairs, 2 incompatible"
+
+  - id: Bpe
+    genus: Betula
+    species: pendula
+    source: ncbi
+    accession: GCA_059470005.1
+    busco_lineage: embryophyta_odb10
+    notes: "Fagales/Betulaceae; Fagales (Betulaceae); 22 pairs"
+
+  - id: Jre
+    genus: Juglans
+    species: regia
+    source: ncbi
+    accession: GCF_001411555.2
+    busco_lineage: embryophyta_odb10
+    notes: "kept; Fagales/Juglandaceae; Juglandaceae; main walnut scion/rootstock, RefSeq"
+
+  - id: Mdo
+    genus: Malus
+    species: domestica
+    source: ncbi
+    accession: GCF_042453785.1
+    busco_lineage: embryophyta_odb10
+    notes: "kept; Rosales/Rosaceae; Rosaceae; 94 pairs, RefSeq"
+
+  - id: Pav
+    genus: Prunus
+    species: avium
+    source: ncbi
+    accession: GCF_965620075.1
+    busco_lineage: embryophyta_odb10
+    notes: "Rosales/Rosaceae; Rosaceae; 86 pairs, 6 incompatible, RefSeq"
+
+  - id: Fca
+    genus: Ficus
+    species: carica
+    source: ncbi
+    accession: GCA_062104578.1
+    busco_lineage: embryophyta_odb10
+    notes: "Rosales/Moraceae; Rosales (Moraceae); 14 incompatible pairs"
+
+  - id: Zju
+    genus: Ziziphus
+    species: jujuba
+    source: ncbi
+    accession: GCF_031755915.1
+    busco_lineage: embryophyta_odb10
+    notes: "Rosales/Rhamnaceae; Rosales (Rhamnaceae); RefSeq"
+
+  - id: Cfl
+    genus: Cornus
+    species: florida
+    source: ncbi
+    accession: GCF_030987335.1
+    busco_lineage: embryophyta_odb10
+    notes: "Cornales/Cornaceae; Cornales; RefSeq"
+
+  - id: Ach
+    genus: Actinidia
+    species: chinensis
+    source: ncbi
+    accession: GCA_003024255.1
+    busco_lineage: embryophyta_odb10
+    notes: "Ericales/Actinidiaceae; Ericales (Actinidiaceae); 29 pairs"
+
+  - id: Dlo
+    genus: Diospyros
+    species: lotus
+    source: ncbi
+    accession: GCF_014633365.1
+    busco_lineage: embryophyta_odb10
+    notes: "Ericales/Ebenaceae; Ericales (Ebenaceae); RefSeq; common persimmon rootstock"
+
+  - id: Cca
+    genus: Coffea
+    species: canephora
+    source: ncbi
+    accession: GCA_900059795.1
+    busco_lineage: embryophyta_odb10
+    notes: "Gentianales/Rubiaceae; Gentianales; diploid (C. arabica is allotetraploid)"
+
+  - id: Oeu
+    genus: Olea
+    species: europaea
+    source: ncbi
+    accession: GCF_002742605.1
+    busco_lineage: embryophyta_odb10
+    notes: "Lamiales/Oleaceae; Lamiales; RefSeq"
+
+  - id: Han
+    genus: Helianthus
+    species: annuus
+    source: ncbi
+    accession: GCF_002127325.2
+    busco_lineage: embryophyta_odb10
+    notes: "Asterales/Asteraceae; Asterales; RefSeq"
+
+  - id: Dca
+    genus: Daucus
+    species: carota
+    source: ncbi
+    accession: GCF_001625215.2
+    busco_lineage: embryophyta_odb10
+    notes: "Apiales/Apiaceae; Apiales; RefSeq"
+
+  - id: Stu
+    genus: Solanum
+    species: tuberosum
+    source: ncbi
+    accession: GCF_000226075.1
+    busco_lineage: embryophyta_odb10
+    notes: "Solanales/Solanaceae; Solanaceae; 28 pairs, 2 incompatible, RefSeq"
+
+  # -------------------------------------------------------------------------
+  # 2 species from Run 1 requiring manual download / replacement:
+  # -------------------------------------------------------------------------
+  - id: Col  # Camellia oleifera (Ericales/Theaceae; cohorts G34, G35)
+    genus: Camellia
+    species: oleifera
+    # GWHBOZK01000000	Public graft RNA-seq	https://download.cncb.ac.cn/gwh/Plants/Camellia_oleifera_GeSeqJob-20221004-212940_GWHBOZK01000000/
+
+  - id: Cmei  # Camellia meiocarpa (Ericales/Theaceae; cohort G34; tetraploid 4-haplotype)
+    genus: Camellia
+    species: meiocarpa
+  #   # Figshare 10.6084/m9.figshare.26926918.v2 stores annotations in a single tarball:
+  #   #   genome (hap A): https://ndownloader.figshare.com/files/48976912 (youcha.Changed.A.fasta.gz, 821 MB)
+  #   #   annotations:    https://ndownloader.figshare.com/files/48978784 (YouCha.annotation.tar.gz, 156 MB)
+  #   # Download and unpack hap A, then map Cmei in conf/local_genomes.yaml.

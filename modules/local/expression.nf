@@ -425,7 +425,7 @@ process DOWNLOAD_EXPRESSION_READS {
     // Curl only needs a light slot; process_medium's 8 CPUs / 32 GB capped how many could run.
     label 'process_low'
     maxForks 8
-    publishDir "${params.outdir}/14_expression/reads", mode: 'copy', pattern: "*/*"
+    publishDir { (params.expression_reads_dir ?: "${params.outdir}/14_expression/reads").toString().replaceFirst(/^~/, System.getProperty('user.home')) }, mode: 'copy', pattern: "*/*"
 
     input:
     tuple val(study_id), val(run_accession), val(fastq_ftp)
@@ -439,7 +439,8 @@ process DOWNLOAD_EXPRESSION_READS {
     if (!py.exists()) {
         py = file("${workflow.projectDir}/../bin/expression_runs.py")
     }
-    def saved = file("${params.outdir}/14_expression/reads/${study_id}/${run_accession}").toAbsolutePath().toString()
+    def readsRoot = (params.expression_reads_dir ?: "${params.outdir}/14_expression/reads").toString().replaceFirst(/^~/, System.getProperty('user.home'))
+    def saved = file("${readsRoot}/${study_id}/${run_accession}").toAbsolutePath().toString()
     """
     set -euo pipefail
     dest='${study_id}/${run_accession}'
