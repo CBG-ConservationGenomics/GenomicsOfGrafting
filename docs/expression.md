@@ -178,10 +178,13 @@ Sets with fewer than `--meme_min_seqs` promoters (default 6) are skipped, and at
 
 | Output | Contents |
 | --- | --- |
-| `14_expression/promoter_motifs.html` (copied to `15_curated`) | One sequence logo in bits per motif, grouped by promoter set, with the E-value, sites found out of promoters searched, the closest database match, and which characterized genes carry a site. The four named elements follow in a table. |
+| `14_expression/promoter_motifs.html` (copied to `15_curated`) | Grouped by promoter set. Each set opens with a HOMER-style table of the four named elements, listing element(family), logo, p-value, promoters with the element, background percentage, and fold. Then comes one MEME logo in bits per motif, with the E-value, sites found out of promoters searched, which characterized genes carry a site, and up to three closest database motifs drawn as named logos (`name/ID`, flipped when Tomtom matched the reverse complement). |
+| `14_expression/promoter_meme/promoter_meme_known.tsv` | Per set and element: promoters with the element, background promoters with it, fold, and the one-sided Fisher exact p-value. |
 | `14_expression/promoter_meme/promoter_meme_motifs.tsv` | Set, motif, consensus, width, sites, E-value, and the Tomtom match. |
 | `14_expression/promoter_meme/promoter_meme_sites.tsv` | Every site: gene, strand, start in the oriented promoter, p-value, site sequence, and whether the gene is characterized. |
 | `14_expression/promoter_meme/meme_out/<set>/` | The original MEME output, including `meme.html`. |
+
+The element table counts exact matches on either strand in the set's promoters and in the 2,000 random promoters of the same species used for the MEME background. The families are ARF for AuxRE, WRKY for W-box, bZIP/bHLH for G-box, and AP2/ERF for GCC-box.
 
 A motif with E-value above 0.05 is labeled "not significant at 0.05" and should be read as a weak signal.
 

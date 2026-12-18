@@ -225,6 +225,7 @@ process MEME_PROMOTERS {
     """
     set -euo pipefail
     # MEME on candidate and WGCNA-module promoter sets, drawn as sequence logos; Tomtom names motifs when a database is given.
+    # Page: HOMER-style known-element table per set (Fisher vs background promoters) and named database logos per motif.
     python3 ${py} prepare \\
         --targets in/targets.tsv \\
         --genome genome/* \\

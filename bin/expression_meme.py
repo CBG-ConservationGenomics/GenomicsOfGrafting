@@ -52,6 +52,13 @@ MOTIF_FIELDS = (
     "consensus", "best_match", "match_name", "match_qvalue", "candidate_genes_with_site",
 )
 SITE_FIELDS = ("set_id", "motif", "sequence", "gene", "is_candidate", "strand", "start", "pvalue", "site")
+KNOWN_FIELDS = (
+    "set_id", "element", "family", "sequence", "targets_with", "n_targets",
+    "background_with", "n_background", "fold", "pvalue",
+)
+# Transcription-factor family that binds each named element, shown like HOMER's "Name(family)".
+ELEMENT_FAMILY = {"AuxRE": "ARF", "W-box": "WRKY", "G-box": "bZIP/bHLH", "GCC-box": "AP2/ERF"}
+MAX_DB_MATCHES = 3
 
 
 def parse_args() -> argparse.Namespace:
@@ -340,6 +347,113 @@ def parse_tomtom(path: Path) -> dict[str, tuple[str, str]]:
     return {query: (target, qtext) for query, (_q, target, qtext) in best.items()}
 
 
+def parse_tomtom_all(path: Path, limit: int = MAX_DB_MATCHES) -> dict[str, list[dict]]:
+    """Top Tomtom targets per query motif, lowest q-value first."""
+    found: dict[str, list[dict]] = {}
+    if not path.is_file():
+        return {}
+    for row in read_tsv(path):
+        query = (row.get("Query_ID") or row.get("#Query_ID") or "").strip()
+        target = (row.get("Target_ID") or "").strip()
+        if not query or not target:
+            continue
+        q = _float(row.get("q-value") or "", 1.0)
+        found.setdefault(query, []).append(
+            {"target": target, "q": q, "qtext": row.get("q-value") or "", "orientation": (row.get("Orientation") or "+").strip()}
+        )
+    return {query: sorted(rows, key=lambda r: r["q"])[:limit] for query, rows in found.items()}
+
+
+def motif_db(path: str) -> dict[str, dict]:
+    """MEME-format motif database: id -> name, letter-probability matrix, nsites."""
+    motifs: dict[str, dict] = {}
+    if not path or not Path(path).is_file():
+        return motifs
+    current = None
+    reading = 0
+    for line in Path(path).read_text(errors="replace").splitlines():
+        if line.startswith("MOTIF"):
+            parts = line.split()
+            current = {"name": " ".join(parts[2:]), "matrix": [], "nsites": 20} if len(parts) >= 2 else None
+            if current is not None:
+                motifs[parts[1]] = current
+            reading = 0
+            continue
+        if current is None:
+            continue
+        if line.startswith("letter-probability matrix"):
+            width = re.search(r"w=\s*(\d+)", line)
+            nsites = re.search(r"nsites=\s*([\d.]+)", line)
+            reading = int(width.group(1)) if width else 0
+            if nsites:
+                current["nsites"] = max(1, int(float(nsites.group(1))))
+            continue
+        if reading:
+            values = line.split()
+            try:
+                probs = [float(v) for v in values[:4]]
+            except ValueError:
+                reading = 0
+                continue
+            if len(probs) == 4:
+                current["matrix"].append(probs)
+                reading -= 1
+    return motifs
+
+
+def reverse_complement_matrix(matrix: list[list[float]]) -> list[list[float]]:
+    return [row[::-1] for row in reversed(matrix)]
+
+
+def consensus_matrix(sequence: str) -> list[list[float]]:
+    return [[1.0 if base == letter else 0.0 for letter in "ACGT"] for base in sequence.upper()]
+
+
+def _log_choose(n: int, k: int) -> float:
+    return math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+
+
+def fisher_greater(a: int, b: int, c: int, d: int) -> float:
+    """One-sided Fisher exact p that targets (a with, b without) are enriched over background (c, d)."""
+    row1, col1, total = a + b, a + c, a + b + c + d
+    if total == 0 or row1 == 0 or col1 == 0:
+        return 1.0
+    denom = _log_choose(total, row1)
+    terms = [
+        _log_choose(col1, k) + _log_choose(total - col1, row1 - k) - denom
+        for k in range(a, min(row1, col1) + 1)
+    ]
+    peak = max(terms)
+    return min(1.0, math.exp(peak) * sum(math.exp(t - peak) for t in terms))
+
+
+def element_enrichment(targets: dict[str, str], background: dict[str, str]) -> list[dict]:
+    """Promoters that carry each named element on either strand, targets against background."""
+    rows = []
+    for name, motif in MOTIFS:
+        rc = motif.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        hit = lambda seq: motif in seq or rc in seq  # noqa: E731
+        a = sum(1 for seq in targets.values() if hit(seq))
+        c = sum(1 for seq in background.values() if hit(seq))
+        n_t, n_b = len(targets), len(background)
+        frac_t = a / n_t if n_t else 0.0
+        frac_b = c / n_b if n_b else 0.0
+        rows.append(
+            {
+                "element": name,
+                "family": ELEMENT_FAMILY.get(name, ""),
+                "sequence": motif,
+                "targets_with": a,
+                "n_targets": n_t,
+                "background_with": c,
+                "n_background": n_b,
+                "fold": f"{frac_t / frac_b:.2f}" if frac_b else "",
+                "pvalue": f"{fisher_greater(a, n_t - a, c, n_b - c):.3g}" if n_t and n_b else "",
+            }
+        )
+    return rows
+
+
 def motif_db_names(path: str) -> dict[str, str]:
     names: dict[str, str] = {}
     if not path or not Path(path).is_file():
@@ -369,28 +483,35 @@ def information(matrix: list[list[float]], nsites: int) -> list[list[tuple[str, 
     return columns
 
 
-def logo_svg(matrix: list[list[float]], nsites: int, title: str = "") -> str:
-    """Sequence logo: letter height = probability × information content (bits, 0-2)."""
+def logo_svg(matrix: list[list[float]], nsites: int, title: str = "", compact: bool = False) -> str:
+    """Sequence logo: letter height = probability × information content (bits, 0-2).
+
+    compact draws only the letters, for named known-motif figures.
+    """
     columns = information(matrix, nsites)
-    col_w, plot_h, left, top, bottom = 26, 120, 34, 8, 22
-    width = left + col_w * len(columns) + 8
+    if compact:
+        col_w, plot_h, left, top, bottom = 16, 44, 1, 1, 1
+    else:
+        col_w, plot_h, left, top, bottom = 26, 120, 34, 8, 22
+    width = left + col_w * len(columns) + (1 if compact else 8)
     height = top + plot_h + bottom
     cap = 0.716  # cap height of a bold sans-serif glyph relative to its font size
     out = [
-        f'<svg class="meme-logo" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" '
-        f'aria-label="{esc(title or "Sequence logo")}">'
+        f'<svg class="{"mini-logo" if compact else "meme-logo"}" viewBox="0 0 {width} {height}" width="{width}" '
+        f'height="{height}" role="img" aria-label="{esc(title or "Sequence logo")}">'
     ]
-    for bits in (0, 1, 2):
+    for bits in (() if compact else (0, 1, 2)):
         y = top + plot_h - bits / 2 * plot_h
         out.append(
             f'<line x1="{left - 4}" y1="{y:.1f}" x2="{left}" y2="{y:.1f}" stroke="#5e584e"/>'
             f'<text x="{left - 6}" y="{y + 3.5:.1f}" text-anchor="end" font-size="10" fill="#5e584e">{bits}</text>'
         )
-    out.append(
-        f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top + plot_h}" stroke="#5e584e"/>'
-        f'<text transform="translate(10 {top + plot_h / 2:.0f}) rotate(-90)" text-anchor="middle" font-size="10" '
-        'fill="#5e584e">bits</text>'
-    )
+    if not compact:
+        out.append(
+            f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top + plot_h}" stroke="#5e584e"/>'
+            f'<text transform="translate(10 {top + plot_h / 2:.0f}) rotate(-90)" text-anchor="middle" font-size="10" '
+            'fill="#5e584e">bits</text>'
+        )
     for index, stack in enumerate(columns):
         x = left + index * col_w + 1
         base = top + plot_h
@@ -406,10 +527,11 @@ def logo_svg(matrix: list[list[float]], nsites: int, title: str = "") -> str:
                 f'transform="translate({x:.1f} {base:.2f}) scale(1 {sy:.4f})">{letter}</text>'
             )
             base -= glyph_h
-        out.append(
-            f'<text x="{x + (col_w - 2) / 2:.1f}" y="{top + plot_h + 14}" text-anchor="middle" font-size="9" '
-            f'fill="#5e584e">{index + 1}</text>'
-        )
+        if not compact:
+            out.append(
+                f'<text x="{x + (col_w - 2) / 2:.1f}" y="{top + plot_h + 14}" text-anchor="middle" font-size="9" '
+                f'fill="#5e584e">{index + 1}</text>'
+            )
     out.append("</svg>")
     return "".join(out)
 
@@ -429,6 +551,19 @@ _STYLE = """
   .meme-card .genes { font-size: 0.8rem; margin: 0.3rem 0 0; }
   .meme-tag { display: inline-block; padding: 0.05rem 0.4rem; border-radius: 999px; background: #f4ecdc; font-size: 0.75rem; margin-right: 0.25rem; }
   .meme-tag.cand { background: #fbe3d3; color: #8a3e2b; font-weight: 600; }
+  .mini-logo { display: block; height: 46px; width: auto; }
+  .mini-logo text { font-family: "Helvetica Neue", Arial, sans-serif; }
+  .db-matches { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; margin: 0.45rem 0 0.2rem; }
+  .db-logo { margin: 0; }
+  .db-logo figcaption { font-size: 0.82rem; border-bottom: 1px solid #8f887c; padding-bottom: 0.15rem; margin-bottom: 0.25rem; white-space: nowrap; }
+  .db-logo small { display: block; color: var(--muted); font-size: 0.7rem; border-top: 1px solid #8f887c; margin-top: 0.2rem; padding-top: 0.1rem; }
+  table.homer { border-collapse: collapse; margin: 0.4rem 0 0.9rem; }
+  table.homer th, table.homer td { padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  table.homer td.name { white-space: nowrap; }
+  table.homer td.name small { display: block; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+  table.homer td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  table.homer tr.enriched td { background: #f3f8f2; }
+  h4.subhead { margin: 0.8rem 0 0.2rem; font-size: 0.9rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 </style>
 """
 
@@ -440,10 +575,59 @@ def _float(value: str, default: float = float("inf")) -> float:
         return default
 
 
-def render(directory: Path, known: list[dict], db_names: dict[str, str]) -> tuple[str, list[dict], list[dict]]:
+def _db_figure(match: dict, db: dict[str, dict], db_names: dict[str, str]) -> str:
+    """HOMER-style known motif: name over a compact logo, oriented like the MEME motif."""
+    target = match["target"]
+    entry = db.get(target) or {}
+    name = entry.get("name") or db_names.get(target, "")
+    caption = f"{name}/{target}" if name else target
+    matrix = entry.get("matrix") or []
+    if matrix and match["orientation"] == "-":
+        matrix = reverse_complement_matrix(matrix)
+    logo = logo_svg(matrix, entry.get("nsites", 20), caption, compact=True) if matrix else ""
+    strand = "reverse complement" if match["orientation"] == "-" else "same strand"
+    return (
+        f'<figure class="db-logo"><figcaption>{esc(caption)}</figcaption>{logo}'
+        f'<small>Tomtom q = {esc(match["qtext"])} · {strand}</small></figure>'
+    )
+
+
+def _known_table(rows: list[dict]) -> str:
+    body = []
+    for row in sorted(rows, key=lambda r: _float(r["pvalue"], 1.0)):
+        pvalue = _float(row["pvalue"], 1.0)
+        n_t, n_b = row["n_targets"], row["n_background"]
+        pct_t = 100.0 * row["targets_with"] / n_t if n_t else 0.0
+        pct_b = 100.0 * row["background_with"] / n_b if n_b else 0.0
+        name = f'{row["element"]}({row["family"]})' if row["family"] else row["element"]
+        cls = ' class="enriched"' if pvalue < 0.05 else ""
+        body.append(
+            f"<tr{cls}>"
+            f'<td class="name">{esc(name)}<small>{esc(row["sequence"])}</small></td>'
+            f'<td>{logo_svg(consensus_matrix(row["sequence"]), 1000, name, compact=True)}</td>'
+            f'<td class="num">{esc(row["pvalue"])}</td>'
+            f'<td class="num">{row["targets_with"]}/{n_t} ({pct_t:.1f}%)</td>'
+            f'<td class="num">{pct_b:.1f}%</td>'
+            f'<td class="num">{esc(row["fold"] or "—")}</td></tr>'
+        )
+    return (
+        '<table class="homer"><thead><tr><th>Element (family)</th><th>Logo</th><th class="num">P-value</th>'
+        '<th class="num">Promoters with element</th><th class="num">Background</th><th class="num">Fold</th></tr></thead>'
+        f'<tbody>{"".join(body)}</tbody></table>'
+    )
+
+
+def render(
+    directory: Path,
+    known: list[dict],
+    db_names: dict[str, str],
+    db: dict[str, dict] | None = None,
+) -> tuple[str, list[dict], list[dict], list[dict]]:
+    db = db or {}
     sets = read_tsv(directory / "sets.tsv")
     motif_rows: list[dict] = []
     site_rows: list[dict] = []
+    known_rows: list[dict] = []
     sections = []
     n_motifs = 0
     for item in sets:
@@ -451,6 +635,20 @@ def render(directory: Path, known: list[dict], db_names: dict[str, str]) -> tupl
         cand = dict(part.split("=", 1) for part in (item.get("candidates") or "").split(";") if "=" in part)
         motifs = parse_meme(directory / "meme_out" / set_id / "meme.txt")
         matches = parse_tomtom(directory / "tomtom" / set_id / "tomtom.tsv")
+        all_matches = parse_tomtom_all(directory / "tomtom" / set_id / "tomtom.tsv")
+        enrichment_html = ""
+        fasta = directory / (item.get("fasta") or "")
+        background = directory / (item.get("background") or "")
+        if item.get("fasta") and item.get("background") and fasta.is_file() and background.is_file():
+            enrichment = element_enrichment(read_fasta(fasta), read_fasta(background))
+            for row in enrichment:
+                known_rows.append({"set_id": set_id, **row})
+            enrichment_html = (
+                '<h4 class="subhead">Known elements</h4>'
+                "<p class=\"note\">Share of this set's promoters with an exact match on either strand, against "
+                f"random promoters of {esc(item['species_id'])}. One-sided Fisher exact test.</p>"
+                + _known_table(enrichment)
+            )
         cards = []
         for motif in motifs:
             seqs = {row["sequence"] for row in motif["site_rows"]}
@@ -490,10 +688,10 @@ def render(directory: Path, known: list[dict], db_names: dict[str, str]) -> tupl
                     }
                 )
             significant = _float(motif["evalue"]) <= 0.05
+            figures = [_db_figure(m, db, db_names) for m in all_matches.get(motif["motif"], [])]
             match_html = (
-                f'<p class="meta">Best database match: <b>{esc(name or target)}</b>'
-                f'{" (" + esc(target) + ")" if name else ""}, q = {esc(qvalue)}</p>'
-                if target
+                '<p class="meta">Closest known motifs</p><div class="db-matches">' + "".join(figures) + "</div>"
+                if figures
                 else ""
             )
             genes_html = (
@@ -515,7 +713,7 @@ def render(directory: Path, known: list[dict], db_names: dict[str, str]) -> tupl
             )
             n_motifs += 1
         cand_list = ", ".join(sorted(set(cand.values())))
-        body = (
+        body = enrichment_html + '<h4 class="subhead">De novo motifs (MEME)</h4>' + (
             f'<div class="meme-grid">{"".join(cards)}</div>'
             if cards
             else '<p class="note">MEME found no motif in this set (or the run did not finish).</p>'
@@ -534,14 +732,15 @@ def render(directory: Path, known: list[dict], db_names: dict[str, str]) -> tupl
             counts[key] = counts.get(key, 0) + 1
             genes.setdefault(f"{key[0]}|{key[1]}", set()).add(row.get("gene") or row.get("locus_id") or "")
         rows = "".join(
-            f"<tr><td>{esc(sp)}</td><td>{esc(m)}</td><td>{esc(dict(MOTIFS).get(m, ''))}</td>"
+            f"<tr><td>{esc(sp)}</td><td>{esc(m)}({esc(ELEMENT_FAMILY.get(m, ''))})</td>"
+            f"<td>{logo_svg(consensus_matrix(dict(MOTIFS).get(m, '')), 1000, m, compact=True) if dict(MOTIFS).get(m) else ''}</td>"
             f'<td class="num">{n}</td><td>{esc(", ".join(sorted(genes[f"{sp}|{m}"])))}</td></tr>'
             for (sp, m), n in sorted(counts.items())
         )
         known_html = (
-            '<section class="panel"><h2>Known plant promoter elements</h2>'
+            '<section class="panel"><h2>Known plant promoter elements in characterized genes</h2>'
             '<p class="note">Exact matches on both strands of the same upstream window (promoter_motifs.tsv).</p>'
-            '<div class="scroller"><table><thead><tr><th>Species</th><th>Element</th><th>Sequence</th>'
+            '<div class="scroller"><table class="homer"><thead><tr><th>Species</th><th>Element (family)</th><th>Logo</th>'
             f'<th class="num">Promoters</th><th>Characterized genes</th></tr></thead><tbody>{rows}</tbody></table></div></section>'
         )
     stats = (
@@ -571,7 +770,7 @@ def render(directory: Path, known: list[dict], db_names: dict[str, str]) -> tupl
         _STYLE + stats + intro + known_html,
         "A motif shared by co-expressed promoters suggests, but does not prove, a common regulator.",
     )
-    return html, motif_rows, site_rows
+    return html, motif_rows, site_rows, known_rows
 
 
 def main() -> None:
@@ -581,8 +780,11 @@ def main() -> None:
         return
     directory = Path(args.dir)
     known = read_tsv(args.known) if args.known else []
-    html, motif_rows, site_rows = render(directory, known, motif_db_names(args.motif_db))
+    html, motif_rows, site_rows, known_rows = render(
+        directory, known, motif_db_names(args.motif_db), motif_db(args.motif_db)
+    )
     write_tsv(directory / "promoter_meme_motifs.tsv", motif_rows, MOTIF_FIELDS)
+    write_tsv(directory / "promoter_meme_known.tsv", known_rows, KNOWN_FIELDS)
     write_tsv(directory / "promoter_meme_sites.tsv", site_rows, SITE_FIELDS)
     dest = directory / args.out
     dest.write_text(html)

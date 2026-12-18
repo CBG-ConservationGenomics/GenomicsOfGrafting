@@ -43,6 +43,12 @@ letter-probability matrix: alength= 4 w= 8 nsites= 3 E= 1.2e-003
 
 
 class MemeTest(unittest.TestCase):
+    def test_reverse_complement_matrix_and_fisher(self) -> None:
+        matrix = [[1, 0, 0, 0], [0, 0, 1, 0]]  # AG
+        self.assertEqual(meme.reverse_complement_matrix(matrix), [[0, 1, 0, 0], [0, 0, 0, 1]])  # CT
+        self.assertAlmostEqual(meme.fisher_greater(3, 0, 0, 3), 0.05, places=6)
+        self.assertEqual(meme.fisher_greater(0, 5, 5, 0), 1.0)
+
     def test_prepare_extracts_stranded_promoters_and_module_sets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -110,7 +116,15 @@ class MemeTest(unittest.TestCase):
                 "Query_ID\tTarget_ID\tOptimal_offset\tp-value\tE-value\tq-value\tOverlap\tQuery_consensus\tTarget_consensus\tOrientation\n"
                 "GCATGCAA\tMA1234.1\t0\t1e-05\t0.01\t0.002\t6\tGCATGCAA\tCATGCA\t+\n"
             )
-            (root / "db.meme").write_text("MEME version 4\n\nMOTIF MA1234.1 RY-repeat\n")
+            (root / "db.meme").write_text(
+                "MEME version 4\n\nALPHABET= ACGT\n\nMOTIF MA1234.1 RY-repeat\n"
+                "letter-probability matrix: alength= 4 w= 3 nsites= 30 E= 0\n"
+                " 0.9 0.0 0.1 0.0\n 0.0 0.0 0.0 1.0\n 0.0 1.0 0.0 0.0\n"
+            )
+            sets_dir = root / "sets"
+            sets_dir.mkdir()
+            (sets_dir / "x.fa").write_text("".join(f">g{i}\nAAAATGTCTCAAAA\n" for i in range(6)) + ">g6\nCCCCCCCC\n")
+            (sets_dir / "b.fa").write_text("".join(f">b{i}\nAAAAAAAAACCCCC\n" for i in range(40)) + ">b40\nGAGACA\n")
             common.write_tsv(
                 root / "sets.tsv",
                 [{"set_id": "candidates_Ath", "label": "Characterized genes · Ath", "kind": "candidates",
@@ -127,7 +141,8 @@ class MemeTest(unittest.TestCase):
             self.assertEqual(columns[0][-1][0], "G")
             self.assertLess(sum(h for _l, h in columns[7]), sum(h for _l, h in columns[0]))
             known = [{"species_id": "Ath", "motif": "G-box", "gene": "WOX4"}]
-            html, rows, sites = meme.render(root, known, meme.motif_db_names(str(root / "db.meme")))
+            db = meme.motif_db(str(root / "db.meme"))
+            html, rows, sites, known_rows = meme.render(root, known, meme.motif_db_names(str(root / "db.meme")), db)
         self.assertEqual(rows[0]["consensus"], "GCATGCAA")
         self.assertEqual(rows[0]["match_name"], "RY-repeat")
         self.assertEqual(rows[0]["candidate_genes_with_site"], "DOF5.6")
@@ -138,6 +153,16 @@ class MemeTest(unittest.TestCase):
         self.assertIn("3 of 8 promoters", html)
         self.assertIn("Known plant promoter elements", html)
         self.assertIn('href="promoter_motifs.html" aria-current="page"', html)
+        # HOMER-style database figure: name/id caption over a compact logo, plus a known-element table per set.
+        self.assertEqual(db["MA1234.1"]["matrix"][1], [0.0, 0.0, 0.0, 1.0])
+        self.assertIn("<figcaption>RY-repeat/MA1234.1</figcaption>", html)
+        self.assertIn('class="mini-logo"', html)
+        auxre = next(r for r in known_rows if r["element"] == "AuxRE")
+        self.assertEqual((auxre["targets_with"], auxre["n_targets"]), (6, 7))
+        self.assertEqual((auxre["background_with"], auxre["n_background"]), (1, 41))  # GAGACA is the reverse complement
+        self.assertLess(float(auxre["pvalue"]), 1e-4)
+        self.assertIn("AuxRE(ARF)", html)
+        self.assertIn('class="enriched"', html)
 
 
 if __name__ == "__main__":
