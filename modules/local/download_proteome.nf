@@ -1,6 +1,10 @@
 process DOWNLOAD_PROTEOME {
     tag "${meta.id}"
     label 'process_low'
+    // NCBI Datasets and GWH throttle bursts of parallel requests; cap concurrency and retry transient failures.
+    maxForks 4
+    errorStrategy 'retry'
+    maxRetries 3
     publishDir { (params.genome_dir ?: "${params.outdir}/01_raw_proteomes").toString().replaceFirst(/^~/, System.getProperty('user.home')) }, mode: 'copy'
 
     input:
@@ -211,6 +215,9 @@ process DOWNLOAD_PROTEOME {
 process DOWNLOAD_GENOME {
     tag "${meta.id}"
     label 'process_low'
+    maxForks 4
+    errorStrategy 'retry'
+    maxRetries 3
     publishDir { (params.genome_dir ?: "${params.outdir}/01_raw_proteomes").toString().replaceFirst(/^~/, System.getProperty('user.home')) }, mode: 'copy', pattern: "*.genome.fna"
 
     input:
