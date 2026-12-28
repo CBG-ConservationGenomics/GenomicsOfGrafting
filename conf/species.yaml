@@ -2,21 +2,15 @@
 # Prefer community annotations that preserve familiar locus IDs
 # (e.g. Solyc*, AT*) so genes-of-interest matching is straightforward.
 #
-# Generated from OrthoFinder Run 1 Species.txt (66 species total):
-#   - 64 active entries:
+# OrthoFinder Run 1 Species.txt (66 species) plus 5 kept from the earlier run:
+#   - 71 active entries:
 #       * 2 kept SolGenomics (Sly ITAG4.0, Nbe Niben101)
-#       * 51 NCBI (7 kept + 44 new)
-#       * 8 GWH (direct Protein/CDS/gff/genome URLs)
-#       * 3 GigaDB/Figshare (Jsi, Lst, Phy)
-#   - 2 commented-out entries requiring manual attention:
-#       * Col (Camellia oleifera): GWHBOZK01000000 in sheet is a 48 KB chloroplast genome (GeSeqJob), not nuclear.
-#       * Cmei (Camellia meiocarpa): Figshare file 48978784 is YouCha.annotation.tar.gz (156 MB tarball for 4 haplotypes).
+#       * 56 NCBI (51 from the Run 1 sheet, plus Atr, Cpe, Llu, Pja, Tba from the earlier run)
+#       * 2 GWH by URL (Cre, Pca)
+#       * 3 GigaDB/Figshare by URL (Jsi, Lst, Phy)
+#       * 8 local files in ~/Genome_files on curie (Cla, Pus, Sre, Smu, Gbi, Ped, Col, Cmei)
 #
-# Previously included species omitted from Run 1 (their files remain untouched if already in ~/Genome_files/):
-#   Cpe (Cucurbita pepo), Atr (Amaranthus tricolor), Tba (Taxus baccata),
-#   Pja (Phtheirospermum japonicum), Llu (Lupinus luteus).
-#   Note: ID 'Atr' is intentionally not reused so old Amaranthus files cannot collide
-#   with Amborella trichopoda (Amtr) or Asimina triloba (Astri).
+# ID 'Atr' is Amaranthus tricolor. Amborella trichopoda is Amtr and Asimina triloba is Astri.
 #
 # source:
 #   ncbi  - NCBI Datasets (genome + protein + CDS + GFF3 from one assembly)
@@ -81,13 +75,13 @@ species:
   - id: Cla
     genus: Citrullus
     species: lanatus
-    source: url
-    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Citrullus_lanatus_Mimei_GWHHABM00000000.1/GWHHABM00000000.1.Protein.faa.gz"
-    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Citrullus_lanatus_Mimei_GWHHABM00000000.1/GWHHABM00000000.1.CDS.fasta.gz"
-    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Citrullus_lanatus_Mimei_GWHHABM00000000.1/GWHHABM00000000.1.gff.gz"
-    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Citrullus_lanatus_Mimei_GWHHABM00000000.1/GWHHABM00000000.1.genome.fasta.gz"
+    source: local
+    fasta_path: "/home/srs57/Genome_files/Cla.proteins.faa"
+    cds_path: "/home/srs57/Genome_files/Cla.cds.fna"
+    gff_path: "/home/srs57/Genome_files/Cla.gff3"
+    genome_path: "/home/srs57/Genome_files/Cla.genome.fna"
     busco_lineage: embryophyta_odb10
-    notes: "GWH GWHHABM00000000.1; Cucurbitales/Cucurbitaceae; Public graft RNA-seq; cohorts G18, G19, G21, G20"
+    notes: "GWH GWHHABM00000000.1; Cucurbitales/Cucurbitaceae; Public graft RNA-seq; cohorts G18, G19, G21, G20; downloaded by hand to ~/Genome_files"
 
   - id: Cre
     genus: Citrus
@@ -255,35 +249,35 @@ species:
   - id: Pus
     genus: Pyrus
     species: ussuriensis
-    source: url
-    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Pyrus_ussuriensis_NG_hap1_GWHGEVQ00000000.1/GWHGEVQ00000000.1.Protein.faa.gz"
-    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Pyrus_ussuriensis_NG_hap1_GWHGEVQ00000000.1/GWHGEVQ00000000.1.CDS.fasta.gz"
-    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Pyrus_ussuriensis_NG_hap1_GWHGEVQ00000000.1/GWHGEVQ00000000.1.gff.gz"
-    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Pyrus_ussuriensis_NG_hap1_GWHGEVQ00000000.1/GWHGEVQ00000000.1.genome.fasta.gz"
+    source: local
+    fasta_path: "/home/srs57/Genome_files/Pus.proteins.faa"
+    cds_path: "/home/srs57/Genome_files/Pus.cds.fna"
+    gff_path: "/home/srs57/Genome_files/Pus.gff3"
+    genome_path: "/home/srs57/Genome_files/Pus.genome.fna"
     busco_lineage: embryophyta_odb10
-    notes: "GWH GWHGEVQ00000000.1; Rosales/Rosaceae; Public graft RNA-seq; cohorts G28"
+    notes: "GWH GWHGEVQ00000000.1; Rosales/Rosaceae; Public graft RNA-seq; cohorts G28; downloaded by hand to ~/Genome_files"
 
   - id: Sre
     genus: Salix
     species: rehderiana
-    source: url
-    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Salix_rehderiana_Sre_GWHERDC00000000/GWHERDC00000000.Protein.faa.gz"
-    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Salix_rehderiana_Sre_GWHERDC00000000/GWHERDC00000000.CDS.fasta.gz"
-    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Salix_rehderiana_Sre_GWHERDC00000000/GWHERDC00000000.gff.gz"
-    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Salix_rehderiana_Sre_GWHERDC00000000/GWHERDC00000000.genome.fasta.gz"
+    source: local
+    fasta_path: "/home/srs57/Genome_files/Sre.proteins.faa"
+    cds_path: "/home/srs57/Genome_files/Sre.cds.fna"
+    gff_path: "/home/srs57/Genome_files/Sre.gff3"
+    genome_path: "/home/srs57/Genome_files/Sre.genome.fna"
     busco_lineage: embryophyta_odb10
-    notes: "GWH GWHERDC00000000; Malpighiales/Salicaceae; Public graft RNA-seq; cohorts G33"
+    notes: "GWH GWHERDC00000000; Malpighiales/Salicaceae; Public graft RNA-seq; cohorts G33; downloaded by hand to ~/Genome_files"
 
   - id: Smu
     genus: Sapindus
     species: mukorossi
-    source: url
-    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Sapindus_mukorossi_hifiasm_GWHBECP00000000/GWHBECP00000000.Protein.faa.gz"
-    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Sapindus_mukorossi_hifiasm_GWHBECP00000000/GWHBECP00000000.CDS.fasta.gz"
-    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Sapindus_mukorossi_hifiasm_GWHBECP00000000/GWHBECP00000000.gff.gz"
-    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Sapindus_mukorossi_hifiasm_GWHBECP00000000/GWHBECP00000000.genome.fasta.gz"
+    source: local
+    fasta_path: "/home/srs57/Genome_files/Smu.proteins.faa"
+    cds_path: "/home/srs57/Genome_files/Smu.cds.fna"
+    gff_path: "/home/srs57/Genome_files/Smu.gff3"
+    genome_path: "/home/srs57/Genome_files/Smu.genome.fna"
     busco_lineage: embryophyta_odb10
-    notes: "GWH GWHBECP00000000; Sapindales/Sapindaceae; Public graft RNA-seq; cohorts G37"
+    notes: "GWH GWHBECP00000000; Sapindales/Sapindaceae; Public graft RNA-seq; cohorts G37; downloaded by hand to ~/Genome_files"
 
   - id: Vri
     genus: Vitis
@@ -321,13 +315,13 @@ species:
   - id: Gbi
     genus: Ginkgo
     species: biloba
-    source: url
-    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Ginkgo_biloba_Gbi_Chr_GWHBAVD00000000/GWHBAVD00000000.Protein.faa.gz"
-    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Ginkgo_biloba_Gbi_Chr_GWHBAVD00000000/GWHBAVD00000000.CDS.fasta.gz"
-    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Ginkgo_biloba_Gbi_Chr_GWHBAVD00000000/GWHBAVD00000000.gff.gz"
-    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Ginkgo_biloba_Gbi_Chr_GWHBAVD00000000/GWHBAVD00000000.genome.fasta.gz"
+    source: local
+    fasta_path: "/home/srs57/Genome_files/Gbi.proteins.faa"
+    cds_path: "/home/srs57/Genome_files/Gbi.cds.fna"
+    gff_path: "/home/srs57/Genome_files/Gbi.gff3"
+    genome_path: "/home/srs57/Genome_files/Gbi.genome.fna"
     busco_lineage: embryophyta_odb10
-    notes: "GWH GWHBAVD00000000; Ginkgoales/Ginkgoaceae; Ginkgoales; only ginkgophyte"
+    notes: "GWH GWHBAVD00000000; Ginkgoales/Ginkgoaceae; Ginkgoales; only ginkgophyte; downloaded by hand to ~/Genome_files"
 
   - id: Pta
     genus: Pinus
@@ -447,13 +441,13 @@ species:
   - id: Ped
     genus: Passiflora
     species: edulis
-    source: url
-    fasta_url: "https://download.cncb.ac.cn/gwh/Plants/Passiflora_edulis_BXG_GWHAZTM00000000/GWHAZTM00000000.Protein.faa.gz"
-    cds_url: "https://download.cncb.ac.cn/gwh/Plants/Passiflora_edulis_BXG_GWHAZTM00000000/GWHAZTM00000000.CDS.fasta.gz"
-    gff_url: "https://download.cncb.ac.cn/gwh/Plants/Passiflora_edulis_BXG_GWHAZTM00000000/GWHAZTM00000000.gff.gz"
-    genome_url: "https://download.cncb.ac.cn/gwh/Plants/Passiflora_edulis_BXG_GWHAZTM00000000/GWHAZTM00000000.genome.fasta.gz"
+    source: local
+    fasta_path: "/home/srs57/Genome_files/Ped.proteins.faa"
+    cds_path: "/home/srs57/Genome_files/Ped.cds.fna"
+    gff_path: "/home/srs57/Genome_files/Ped.gff3"
+    genome_path: "/home/srs57/Genome_files/Ped.genome.fna"
     busco_lineage: embryophyta_odb10
-    notes: "GWH GWHAZTM00000000; Malpighiales/Passifloraceae; Malpighiales (Passifloraceae); 17 pairs"
+    notes: "GWH GWHAZTM00000000; Malpighiales/Passifloraceae; Malpighiales (Passifloraceae); 17 pairs; downloaded by hand to ~/Genome_files"
 
   - id: Qro
     genus: Quercus
@@ -583,18 +577,66 @@ species:
     busco_lineage: embryophyta_odb10
     notes: "Solanales/Solanaceae; Solanaceae; 28 pairs, 2 incompatible, RefSeq"
 
-  # -------------------------------------------------------------------------
-  # 2 species from Run 1 requiring manual download / replacement:
-  # -------------------------------------------------------------------------
-  - id: Col  # Camellia oleifera (Ericales/Theaceae; cohorts G34, G35)
+  # Manually staged on curie in ~/Genome_files (not the GWH chloroplast / Figshare tarball).
+  - id: Col
     genus: Camellia
     species: oleifera
-    # GWHBOZK01000000	Public graft RNA-seq	https://download.cncb.ac.cn/gwh/Plants/Camellia_oleifera_GeSeqJob-20221004-212940_GWHBOZK01000000/
+    source: local
+    fasta_path: "/home/srs57/Genome_files/Col.proteins.faa"
+    cds_path: "/home/srs57/Genome_files/Col.cds.fna"
+    gff_path: "/home/srs57/Genome_files/Col.gff3"
+    genome_path: "/home/srs57/Genome_files/Col.genome.fna"
+    busco_lineage: embryophyta_odb10
+    notes: "Camellia oleifera; Ericales/Theaceae; cohorts G34, G35. Must be a nuclear assembly: GWHBOZK01000000 in the Run 1 sheet is a 48 KB chloroplast genome"
 
-  - id: Cmei  # Camellia meiocarpa (Ericales/Theaceae; cohort G34; tetraploid 4-haplotype)
+  - id: Cmei
     genus: Camellia
     species: meiocarpa
-  #   # Figshare 10.6084/m9.figshare.26926918.v2 stores annotations in a single tarball:
-  #   #   genome (hap A): https://ndownloader.figshare.com/files/48976912 (youcha.Changed.A.fasta.gz, 821 MB)
-  #   #   annotations:    https://ndownloader.figshare.com/files/48978784 (YouCha.annotation.tar.gz, 156 MB)
-  #   # Download and unpack hap A, then map Cmei in conf/local_genomes.yaml.
+    source: local
+    fasta_path: "/home/srs57/Genome_files/Cmei.proteins.faa"
+    cds_path: "/home/srs57/Genome_files/Cmei.cds.fna"
+    gff_path: "/home/srs57/Genome_files/Cmei.gff3"
+    genome_path: "/home/srs57/Genome_files/Cmei.genome.fna"
+    busco_lineage: embryophyta_odb10
+    notes: "Camellia meiocarpa haplotype A-D staged in ~/Genome_files from Figshare YouCha pack"
+
+  # Kept from the earlier run; not in OrthoFinder Run 1 Species.txt. Files are already in ~/Genome_files.
+  - id: Atr
+    genus: Amaranthus
+    species: tricolor
+    source: ncbi
+    accession: GCF_026212465.1
+    busco_lineage: embryophyta_odb10
+    notes: "Kept from the earlier run. ASM2621246v1, chromosome"
+
+  - id: Cpe
+    genus: Cucurbita
+    species: pepo
+    source: ncbi
+    accession: GCF_002806865.2
+    busco_lineage: embryophyta_odb10
+    notes: "Zucchini RefSeq ASM280686v2, about 29,000 protein-coding genes. GCF_002766695.1 is Escherichia coli."
+
+  - id: Llu
+    genus: Lupinus
+    species: luteus
+    source: ncbi
+    accession: GCA_964019355.1
+    busco_lineage: embryophyta_odb10
+    notes: "Kept from the earlier run. C195_Genome, scaffold"
+
+  - id: Pja
+    genus: Phtheirospermum
+    species: japonicum
+    source: ncbi
+    accession: GCA_014905375.1
+    busco_lineage: embryophyta_odb10
+    notes: "Kept from the earlier run. Pjver1, scaffold"
+
+  - id: Tba
+    genus: Taxus
+    species: baccata
+    source: ncbi
+    accession: GCF_982231675.1
+    busco_lineage: embryophyta_odb10
+    notes: "Kept from the earlier run. B236-h1, chromosome"

@@ -2,9 +2,9 @@ process DOWNLOAD_PROTEOME {
     tag "${meta.id}"
     label 'process_low'
     // NCBI Datasets and GWH throttle bursts of parallel requests; cap concurrency and retry transient failures.
-    maxForks 4
+    maxForks 2
     errorStrategy 'retry'
-    maxRetries 3
+    maxRetries 5
     publishDir { (params.genome_dir ?: "${params.outdir}/01_raw_proteomes").toString().replaceFirst(/^~/, System.getProperty('user.home')) }, mode: 'copy'
 
     input:
@@ -126,13 +126,21 @@ process DOWNLOAD_PROTEOME {
         fi
         fetch_genome "\$genome" ${meta.id}.genome.fna
     elif [ "${meta.source}" = "url" ]; then
-        curl -L --fail --retry 5 --retry-delay 5 -o ${meta.id}.proteins.download "${fasta_url}"
+        # Resume partial files (-C -), retry connection drops (exit 7/56), and wait between attempts.
+        # GWH (download.cncb.ac.cn) frequently resets SSL mid-transfer under parallel load.
+        fetch_url() {
+            local dest="\$1"
+            local url="\$2"
+            curl -L --fail --retry 8 --retry-delay 15 --retry-all-errors \\
+                --connect-timeout 30 --max-time 0 -C - -o "\$dest" "\$url"
+        }
+        fetch_url ${meta.id}.proteins.download "${fasta_url}"
         stage_file ${meta.id}.proteins.download ${meta.id}.proteins.faa
         proteins_origin="${fasta_url}"
         proteins_requested="${fasta_url}"
         fetch_tool=\$(curl --version | head -n1)
         if [ -n "${cds_url}" ] && [ "${cds_url}" != "null" ]; then
-            curl -L --fail --retry 5 --retry-delay 5 -o ${meta.id}.cds.download "${cds_url}"
+            fetch_url ${meta.id}.cds.download "${cds_url}"
             stage_file ${meta.id}.cds.download ${meta.id}.cds.fna
             cds_origin="${cds_url}"
             cds_requested="${cds_url}"
@@ -141,7 +149,7 @@ process DOWNLOAD_PROTEOME {
             touch ${meta.id}.cds.fna
         fi
         if [ -n "${gff_url}" ] && [ "${gff_url}" != "null" ]; then
-            curl -L --fail --retry 5 --retry-delay 5 -o ${meta.id}.gff.download "${gff_url}" \\
+            fetch_url ${meta.id}.gff.download "${gff_url}" \\
                 && stage_file ${meta.id}.gff.download ${meta.id}.gff3 \\
                 && gff_origin="${gff_url}" \\
                 && gff_requested="${gff_url}" \\
@@ -150,7 +158,7 @@ process DOWNLOAD_PROTEOME {
             touch ${meta.id}.gff3
         fi
         if [ -n "${genome_url}" ] && [ "${genome_url}" != "null" ]; then
-            curl -L --fail --retry 5 --retry-delay 5 -o ${meta.id}.genome.download "${genome_url}"
+            fetch_url ${meta.id}.genome.download "${genome_url}"
             fetch_genome ${meta.id}.genome.download ${meta.id}.genome.fna
         fi
     elif [ "${meta.source}" = "local" ]; then
@@ -215,9 +223,9 @@ process DOWNLOAD_PROTEOME {
 process DOWNLOAD_GENOME {
     tag "${meta.id}"
     label 'process_low'
-    maxForks 4
+    maxForks 2
     errorStrategy 'retry'
-    maxRetries 3
+    maxRetries 5
     publishDir { (params.genome_dir ?: "${params.outdir}/01_raw_proteomes").toString().replaceFirst(/^~/, System.getProperty('user.home')) }, mode: 'copy', pattern: "*.genome.fna"
 
     input:
@@ -260,7 +268,8 @@ process DOWNLOAD_GENOME {
         src=\$(find ${meta.id}_genome -type f \\( -name '*_genomic.fna' -o -name '*_genomic.fna.gz' -o -name 'genomic.fna' -o -name 'genomic.fna.gz' \\) ! -name '*_from_genomic*' | head -n1)
         stage_file "\$src" ${meta.id}.genome.fna
     elif [ "${meta.source}" = "url" ]; then
-        curl -L --fail --retry 3 -o ${meta.id}.genome.download "${genome_url}"
+        curl -L --fail --retry 8 --retry-delay 15 --retry-all-errors \\
+            --connect-timeout 30 --max-time 0 -C - -o ${meta.id}.genome.download "${genome_url}"
         stage_file ${meta.id}.genome.download ${meta.id}.genome.fna
     elif [ "${meta.source}" = "local" ]; then
         stage_file "${genome_path}" ${meta.id}.genome.fna
